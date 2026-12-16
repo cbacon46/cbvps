@@ -1,6 +1,6 @@
 # cbvps.tech Landing Page: Plan
 
-**Status:** v1.0 (built; first deploy to do, §5) · **Updated:** 2026-12-16
+**Status:** v1.1 (live at https://cbvps.tech; setup checklist done, §5) · **Updated:** 2026-12-16
 **Related:** the VPS itself is set up in the dndsheets repo's `docs/vps.md` (V2: Caddy is the shared front door, one subdomain per project; V11: Caddy layout; V12: DNS)
 
 ## 1. Decisions
@@ -45,11 +45,11 @@ The list on the page (C3). The port is where Caddy sends the subdomain; dndsheet
 - Page-only changes need no reload: Caddy reads the files on each request
 
 ## 5. Setup Checklist (in order)
-1. [ ] DNS: `A` record for `cbvps.tech` → `129.121.161.74`, plus `AAAA` if dndsheets has one (C8)
-2. [ ] Wait until `nslookup cbvps.tech` gives the VPS address, so Caddy can get the HTTPS certificate
-3. [ ] First deploy: copy `deploy.sh` to the VPS and run it once with sudo; it clones the repo to `/srv/cbvps` (C5):
+1. [x] DNS: `A` record for `cbvps.tech` → `129.121.161.74`. No `AAAA`: dndsheets has none (C8)
+2. [x] Wait until `nslookup cbvps.tech` gives the VPS address, so Caddy can get the HTTPS certificate
+3. [x] First deploy: copy `deploy.sh` to the VPS and run it once with sudo; it clones the repo to `/srv/cbvps` (C5):
    ```
    scp deploy.sh cbacon@129.121.161.74:/tmp/cbvps-deploy.sh
    ssh -t cbacon@129.121.161.74 "sudo bash /tmp/cbvps-deploy.sh"
    ```
-4. [ ] Open `https://cbvps.tech` and check the list and the link to dndsheets
+4. [x] Open `https://cbvps.tech` and check the list and the link to dndsheets
