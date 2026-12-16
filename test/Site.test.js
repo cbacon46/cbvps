@@ -91,3 +91,9 @@ test('Caddy serves public/ with Index.html as the index and the security headers
   assert.match(CADDY, /Referrer-Policy "same-origin"/);
   assert.match(CADDY, /Strict-Transport-Security "max-age=\d+"/);
 });
+
+test('Caddy redirects www to the bare domain, keeping the path', () => {
+  const block = /^www\.cbvps\.tech \{\n([\s\S]*?)^\}/m.exec(CADDY);
+  assert.ok(block, 'there is a www.cbvps.tech site (C8)');
+  assert.equal(block[1].trim(), 'redir https://cbvps.tech{uri} permanent', 'it only redirects');
+});
