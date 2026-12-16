@@ -14,3 +14,8 @@ cbvps.tech {
 		Referrer-Policy "same-origin"
 	}
 }
+
+# www only redirects, so the bare domain is the one address (C8). Naming it here is what gets it a certificate.
+www.cbvps.tech {
+	redir https://cbvps.tech{uri} permanent
+}

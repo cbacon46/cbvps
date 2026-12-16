@@ -1,6 +1,6 @@
 # cbvps.tech Landing Page: Plan
 
-**Status:** v1.0 (built; first deploy to do, §5) · **Updated:** 2026-12-16
+**Status:** v1.2 (live at https://cbvps.tech; `www` redirect added, C8, to deploy, §5) · **Updated:** 2026-12-16
 **Related:** the VPS itself is set up in the dndsheets repo's `docs/vps.md` (V2: Caddy is the shared front door, one subdomain per project; V11: Caddy layout; V12: DNS)
 
 ## 1. Decisions
@@ -13,7 +13,7 @@
 | C5 | **Server layout:** the clone lives at `/srv/cbvps`, owned by root. Caddy serves `/srv/cbvps/public` only, never the clone itself, so `.git` and the scripts can't be fetched. The site file is `/etc/caddy/sites/cbvps.caddy`, installed by the deploy from `scripts/vps/cbvps.caddy` |
 | C6 | **Headers:** the same as dndsheets (its V9), all set by Caddy: `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`, HSTS, and compression |
 | C7 | **Deploy:** by hand, `sudo /srv/cbvps/deploy.sh [commit]` (§4). No timer: the page changes only when a project is added |
-| C8 | **DNS:** one record for `cbvps.tech` (`A`, plus `AAAA` if the VPS has IPv6), like every project (dndsheets V12). No `www`, no wildcard |
+| C8 | **DNS:** an `A` record for `cbvps.tech` (plus `AAAA` if the VPS has IPv6), like every project (dndsheets V12), and a `CNAME` for `www.cbvps.tech` pointing to it. Caddy redirects `www` permanently to `https://cbvps.tech`, keeping the path, so the bare domain is the one address. No wildcard |
 | C9 | **Privacy:** no analytics, no cookies, no fonts or files from other hosts; the only outside links are the project cards. Caddy access logs stay off (dndsheets V10) |
 | C10 | **Look:** one centered column of cards (name, one-line description, host), light or dark with the system setting, system fonts only |
 
@@ -45,11 +45,12 @@ The list on the page (C3). The port is where Caddy sends the subdomain; dndsheet
 - Page-only changes need no reload: Caddy reads the files on each request
 
 ## 5. Setup Checklist (in order)
-1. [ ] DNS: `A` record for `cbvps.tech` → `129.121.161.74`, plus `AAAA` if dndsheets has one (C8)
-2. [ ] Wait until `nslookup cbvps.tech` gives the VPS address, so Caddy can get the HTTPS certificate
-3. [ ] First deploy: copy `deploy.sh` to the VPS and run it once with sudo; it clones the repo to `/srv/cbvps` (C5):
+1. [x] DNS: `A` record for `cbvps.tech` → `129.121.161.74`. No `AAAA`: dndsheets has none (C8)
+2. [x] Wait until `nslookup cbvps.tech` gives the VPS address, so Caddy can get the HTTPS certificate
+3. [x] First deploy: copy `deploy.sh` to the VPS and run it once with sudo; it clones the repo to `/srv/cbvps` (C5):
    ```
    scp deploy.sh cbacon@129.121.161.74:/tmp/cbvps-deploy.sh
    ssh -t cbacon@129.121.161.74 "sudo bash /tmp/cbvps-deploy.sh"
    ```
-4. [ ] Open `https://cbvps.tech` and check the list and the link to dndsheets
+4. [x] Open `https://cbvps.tech` and check the list and the link to dndsheets
+5. [ ] `www` (C8): `CNAME` for `www.cbvps.tech` → `cbvps.tech` (done), then deploy (`sudo /srv/cbvps/deploy.sh`) and check `https://www.cbvps.tech` lands on `https://cbvps.tech/`
