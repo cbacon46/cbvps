@@ -1,0 +1,15 @@
+{
+  "name": "cbvps",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The landing page at cbvps.tech: a list of the projects on the VPS",
+  "license": "UNLICENSED",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "preview": "node scripts/Preview.js",
+    "test": "node --test"
+  }
+}

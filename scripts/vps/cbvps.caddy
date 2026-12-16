@@ -1,0 +1,16 @@
+# The landing page (plan.md §2). deploy.sh installs this as /etc/caddy/sites/cbvps.caddy.
+# Caddy serves public/ only, never the clone itself, so .git and the scripts are never reachable (C5).
+cbvps.tech {
+	root * /srv/cbvps/public
+	file_server {
+		index Index.html
+	}
+	encode zstd gzip
+	# The same headers dndsheets sends (dndsheets vps.md V9), all from Caddy, as there is no app here (C6)
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		Content-Security-Policy "default-src 'self'; frame-ancestors 'none'"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "same-origin"
+	}
+}

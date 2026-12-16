@@ -1,0 +1,69 @@
+/* The landing page (plan.md C10): one column of project cards, light or dark with the system setting. System fonts
+   only, so the page makes no request to another host (C9). */
+:root {
+  color-scheme: light dark;
+  --bg: #f5f4f0;
+  --card: #ffffff;
+  --ink: #1c1c1e;
+  --ink-soft: #64646b;
+  --line: #e2e0d9;
+  --accent: #2f7f78;
+  --shadow: rgb(20 20 30 / 0.07);
+  --radius: 14px;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  line-height: 1.5;
+  -webkit-text-size-adjust: 100%;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #131315;
+    --card: #1c1c1f;
+    --ink: #ececef;
+    --ink-soft: #a3a3ab;
+    --line: #2d2d32;
+    --accent: #6cc3b9;
+    --shadow: rgb(0 0 0 / 0.35);
+  }
+}
+
+* { box-sizing: border-box; }
+html { background: var(--bg); color: var(--ink); }
+body { margin: 0; min-height: 100vh; display: flex; justify-content: center; }
+
+.page { width: 100%; max-width: 38rem; padding: clamp(3rem, 14vh, 8rem) 1.25rem 3rem; }
+
+.page-head { display: flex; align-items: center; gap: 0.9rem; margin-bottom: 2.25rem; }
+.mark { flex: none; display: block; }
+h1 { margin: 0; font-size: 1.75rem; font-weight: 700; letter-spacing: -0.02em; line-height: 1.2; }
+.tagline { margin: 0.15rem 0 0; color: var(--ink-soft); }
+
+.projects { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.75rem; }
+
+/* The whole card is the link; the arrow slides on hover */
+.project {
+  position: relative; display: grid; gap: 0.2rem;
+  padding: 1.1rem 3.25rem 1.15rem 1.25rem;
+  background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+  color: inherit; text-decoration: none;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.project::after {
+  content: "→"; position: absolute; right: 1.25rem; top: 50%; translate: 0 -50%;
+  font-size: 1.2rem; color: var(--ink-soft);
+  transition: translate 0.15s, color 0.15s;
+}
+.project:hover, .project:focus-visible { border-color: var(--accent); box-shadow: 0 6px 22px var(--shadow); }
+.project:hover::after, .project:focus-visible::after { color: var(--accent); translate: 4px -50%; }
+.project:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+.project-name { font-size: 1.1rem; font-weight: 650; }
+.project-text { color: var(--ink-soft); font-size: 0.95rem; }
+.project-host {
+  margin-top: 0.35rem; color: var(--accent);
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 0.82rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .project, .project::after { transition: none; }
+}

@@ -1,0 +1,10 @@
+# Ignore files generated/used by Claude and Agents
+.claude/
+.agents/
+skills-lock.json
+
+# Ignore VS Code workspace settings
+*.code-workspace
+
+# Packages (there are none; kept so one added later isn't committed by accident)
+node_modules/
