@@ -63,6 +63,18 @@ test('logs are kept 30 days, for the whole host (H6)', () => {
   assert.match(read('host/journald.conf'), /^\[Journal\]\nMaxRetentionSec=30day$/m);
 });
 
+test('the journal holds only what matters: no blocked packets, no requests, no idle timer passes (H6)', () => {
+  // ufw logs nothing it blocks.
+  assert.match(read('host/cbvps-setup'), /^ {2}if ! grep -qx 'LOGLEVEL=off' \/etc\/ufw\/ufw\.conf; then ufw logging off; fi$/m);
+  // Caddy's default logger drops every access log, a host no site serves included.
+  const global = /^\{\n([\s\S]*?)^\}/m.exec(read('host/Caddyfile'))?.[1] ?? '';
+  assert.match(global, /^\tlog default \{\n\t\texclude http\.log\.access\n\t\}$/m);
+  // systemd's info lines about each timer pass are dropped; the engine's own output is kept, at notice.
+  const service = read('engine/cbvps-deploy.service');
+  assert.match(service, /^LogLevelMax=notice$/m);
+  assert.match(service, /^SyslogLevel=notice$/m);
+});
+
 test('one timer runs the installed engine every minute (H16)', () => {
   const service = read('engine/cbvps-deploy.service');
   assert.match(service, /^Type=oneshot$/m);

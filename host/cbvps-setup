@@ -133,7 +133,7 @@ packages() {
   apt_install ca-certificates curl gnupg git ufw fail2ban unattended-upgrades
 }
 
-# H4: only SSH, HTTP and HTTPS come in. ufw says which rules it added or skipped.
+# H4: only SSH, HTTP and HTTPS come in, and what is blocked isn't logged. ufw says what it changed.
 firewall() {
   if ! ufw status | grep -q '^Status: active'; then
     ufw default deny incoming
@@ -148,6 +148,8 @@ firewall() {
     if ! grep -qE "$pattern" <<<"$rules"; then ufw allow "$port/tcp"; fi
   done
   if ! ufw status | grep -q '^Status: active'; then ufw --force enable; fi
+  # Blocked packets aren't logged (H6): the internet's port scans were most of the journal, and nothing reads them.
+  if ! grep -qx 'LOGLEVEL=off' /etc/ufw/ufw.conf; then ufw logging off; fi
   systemctl enable --now --quiet fail2ban
 }
 

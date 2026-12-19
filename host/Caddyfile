@@ -2,6 +2,11 @@
 # double-brace values from host/host.conf. Each project adds one file in /etc/caddy/sites/, which imports (common).
 {
 	email {{CERT_EMAIL}}
+	# No access logs at all (H6), including requests for a host no site serves (scanners asking for the bare IP),
+	# which no site's log setting covers.
+	log default {
+		exclude http.log.access
+	}
 }
 
 # What every site gets. Every site is staging, so X-Robots-Tag keeps it out of search engines. There is no robots.txt
