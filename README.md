@@ -1,6 +1,6 @@
-# cbvps.tech
+# cbvps
 
-The landing page at [cbvps.tech](https://cbvps.tech): a list of the projects running on the VPS. Static HTML and CSS served by Caddy. Decisions, the project list, and the deploy steps are in [docs/plan.md](docs/plan.md).
+The server repo for the VPS: host setup, the Caddy config every site shares, the deploy engine for this repo and every project on the server, and the landing page at [cbvps.tech](https://cbvps.tech). Decisions and steps are in [docs/host.md](docs/host.md) (the server) and [docs/plan.md](docs/plan.md) (the landing page).
 
-- `npm run preview`: look at the page at `http://localhost:8080`
 - `npm test`: run the checks
+- `npm run preview`: look at the landing page at `http://localhost:8080`

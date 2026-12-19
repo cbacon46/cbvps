@@ -2,7 +2,7 @@
   "name": "cbvps",
   "version": "1.0.0",
   "private": true,
-  "description": "The landing page at cbvps.tech: a list of the projects on the VPS",
+  "description": "The server repo for the VPS: host setup, shared Caddy config, the deploy engine, and the landing page at cbvps.tech",
   "license": "UNLICENSED",
   "type": "module",
   "engines": {

@@ -1,0 +1,12 @@
+# Checks GitHub every minute (host.md H16). The server repo's deploy installs this as
+# /etc/systemd/system/cbvps-deploy.timer and turns it on.
+[Unit]
+Description=Check the server repo and every project for a new commit every minute
+
+[Timer]
+OnCalendar=minutely
+# Don't catch up on checks missed while the server was off.
+Persistent=false
+
+[Install]
+WantedBy=timers.target

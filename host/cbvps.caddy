@@ -1,0 +1,23 @@
+# The landing page (plan.md §2). The server repo's deploy installs this as /etc/caddy/sites/cbvps.caddy, filling in
+# {{DOMAIN}} from host/host.conf. Caddy serves public/ only, never the clone itself, so .git and the scripts are never
+# reachable (C5).
+{{DOMAIN}} {
+	import common
+	root * /srv/cbvps/public
+	file_server {
+		index Index.html
+	}
+	# The headers dndsheets sends from Node (its vps.md V9), from Caddy here, as there is no app (C6). HSTS,
+	# compression and noindex come from (common).
+	header {
+		Content-Security-Policy "default-src 'self'; frame-ancestors 'none'"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "same-origin"
+	}
+}
+
+# www only redirects, so the bare domain is the one address (C8). Naming it here is what gets it a certificate.
+www.{{DOMAIN}} {
+	import common
+	redir https://{{DOMAIN}}{uri} permanent
+}

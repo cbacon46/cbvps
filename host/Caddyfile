@@ -1,0 +1,21 @@
+# The main Caddy config (host.md H7). The server repo's deploy installs this as /etc/caddy/Caddyfile, filling in the
+# double-brace values from host/host.conf. Each project adds one file in /etc/caddy/sites/, which imports (common).
+{
+	email {{CERT_EMAIL}}
+}
+
+# What every site gets. Every site is staging, so X-Robots-Tag keeps it out of search engines. There is no robots.txt
+# Disallow: a crawler that may not fetch a page never sees its noindex.
+(common) {
+	encode zstd gzip
+	# Access logs off (H6)
+	log {
+		output discard
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Robots-Tag "noindex, nofollow"
+	}
+}
+
+import /etc/caddy/sites/*.caddy

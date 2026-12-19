@@ -1,0 +1,11 @@
+# The files the server repo's deploy installs (host.md H12): source in the repo, where it goes on the server, mode.
+# {{KEY}} in a file is filled in from host/host.conf.
+host/Caddyfile etc/caddy/Caddyfile 644
+host/cbvps.caddy etc/caddy/sites/cbvps.caddy 644
+host/journald.conf etc/systemd/journald.conf.d/cbvps.conf 644
+host/cbvps-setup usr/local/bin/cbvps-setup 755
+engine/deploy.sh usr/local/lib/cbvps/deploy.sh 755
+engine/deploy usr/local/bin/deploy 755
+engine/add-site usr/local/bin/add-site 755
+engine/cbvps-deploy.service etc/systemd/system/cbvps-deploy.service 644
+engine/cbvps-deploy.timer etc/systemd/system/cbvps-deploy.timer 644
