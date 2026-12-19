@@ -1,0 +1,15 @@
+# Runs the admin page's requests (docs/admin.md §3.3, host.md H21): as root, the engine's request handler checks each
+# file in /var/spool/cbvps-admin, runs the deploy, restart or rollback it asks for, and removes it. Started by
+# cbvps-admin-run.path only, so it has no [Install] section; the server repo's deploy installs both in
+# /etc/systemd/system.
+# Output: journalctl -u cbvps-admin-run (each history entry from the admin links to it)
+[Unit]
+Description=Run the deploys, restarts and rollbacks the admin page asked for
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/cbvps/deploy.sh --requests
+# Each request waits for the deploy lock, then deploys like the timer; stop a run that hangs.
+TimeoutStartSec=30min
