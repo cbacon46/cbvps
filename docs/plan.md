@@ -1,6 +1,6 @@
 # cbvps.tech Landing Page: Plan
 
-**Status:** v1.2 (live at https://cbvps.tech; `www` redirect added, C8, to deploy, §5) · **Updated:** 2026-12-16
+**Status:** v1.3 (live at https://cbvps.tech; `www` redirect live, C8) · **Updated:** 2026-12-18
 **Related:** the VPS itself is set up in the dndsheets repo's `docs/vps.md` (V2: Caddy is the shared front door, one subdomain per project; V11: Caddy layout; V12: DNS)
 
 ## 1. Decisions
@@ -53,4 +53,4 @@ The list on the page (C3). The port is where Caddy sends the subdomain; dndsheet
    ssh -t cbacon@129.121.161.74 "sudo bash /tmp/cbvps-deploy.sh"
    ```
 4. [x] Open `https://cbvps.tech` and check the list and the link to dndsheets
-5. [ ] `www` (C8): `CNAME` for `www.cbvps.tech` → `cbvps.tech` (done), then deploy (`sudo /srv/cbvps/deploy.sh`) and check `https://www.cbvps.tech` lands on `https://cbvps.tech/`
+5. [x] `www` (C8): `CNAME` for `www.cbvps.tech` → `cbvps.tech` (done), then deploy (`sudo /srv/cbvps/deploy.sh`) and check `https://www.cbvps.tech` lands on `https://cbvps.tech/`
