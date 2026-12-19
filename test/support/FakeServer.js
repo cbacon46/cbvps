@@ -1,7 +1,7 @@
 // @ts-check
 // A throwaway server for the engine's behaviour tests (host.md H16–H19): a root folder standing in for /, git repos
-// standing in for GitHub, and stand-ins on PATH for systemctl, caddy, curl, sudo, flock and the commands add-site uses
-// to make accounts. Every absolute path the engine and add-site use sits under CBVPS_ROOT, so nothing outside the
+// standing in for GitHub, and stand-ins on PATH for systemctl, caddy, curl, setpriv, sudo, flock and the commands
+// add-site uses to make accounts. Every absolute path the engine and add-site use sits under CBVPS_ROOT, so nothing outside the
 // folder is touched, even when the tests run as root on the VPS during the server repo's deploy.
 import { spawnSync } from 'node:child_process';
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -27,6 +27,13 @@ fi`,
 echo "curl $last" >>"$CBVPS_TEST_LOG"
 if [ -e "$CBVPS_TEST_STATE/health-fails" ]; then printf 000; else printf 200; fi`,
   // Runs the command as the test's own user, logging whom it was meant to run as.
+  setpriv: `user=root
+while [ $# -gt 0 ]; do
+  case $1 in --reuid=*) user=\${1#--reuid=}; shift ;; --) shift; break ;; -*) shift ;; *) break ;; esac
+done
+echo "setpriv $user $1" >>"$CBVPS_TEST_LOG"
+exec "$@"`,
+  // The engine switches accounts with setpriv, so sudo is never expected; logged so a test can say so.
   sudo: `user=root
 while [ $# -gt 0 ]; do
   case $1 in -u) user=$2; shift 2 ;; -H) shift ;; --) shift; break ;; *) break ;; esac

@@ -136,7 +136,10 @@ refuse() {
   exit 1
 }
 
-as_account() { sudo -H -u "$NAME" -- "$@"; }
+# Runs a command as the project's account, with the account's HOME, USER and PATH and nothing else of root's
+# environment (as sudo -H would). setpriv, not sudo: it goes through neither sudo's log nor a PAM session, so the
+# timer's checks every minute leave nothing in the journal.
+as_account() { setpriv --reuid="$NAME" --regid="$NAME" --init-groups --reset-env -- "$@"; }
 git_p() { as_account git -C "$DIR" "$@"; }
 
 # `deploy <name> [commit]`: waits for the lock, then deploys. A commit holds automatic deploys until a deploy with no

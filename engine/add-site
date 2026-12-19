@@ -56,7 +56,7 @@ main() {
 
   # 5. Clone, check its deploy/site.conf, and list it
   echo "3. Clone"
-  sudo -H -u "$name" -- git clone --quiet \
+  setpriv --reuid="$name" --regid="$name" --init-groups --reset-env -- git clone --quiet \
     -c core.sshCommand="ssh -i /etc/$name/deploy_key -o UserKnownHostsFile=/etc/$name/known_hosts -o IdentitiesOnly=yes" \
     "$url" "$ROOT/srv/$name"
   local conf=$ROOT/srv/$name/deploy/site.conf
