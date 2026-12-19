@@ -3,12 +3,17 @@
 # Always run by hand, never by the automatic deploy. The server repo's deploy installs it as /usr/local/bin/cbvps-setup.
 #   First time: sudo git clone https://github.com/cbacon46/cbvps.git /srv/cbvps && sudo /srv/cbvps/host/cbvps-setup
 #   Later:      sudo cbvps-setup
-# SSH key-only sign-in (H3), ufw (H4), fail2ban, unattended-upgrades and NodeSource Node (H5), Caddy, and the server
-# repo's first deploy, which installs the Caddyfile, the engine and the timer (H12). Values for this server come from
-# host/host.conf.
+# SSH key-only sign-in (H3), ufw (H4), fail2ban, unattended-upgrades and NodeSource Node (H5), Caddy, the admin page's
+# account, group and spool folder (H11, docs/admin.md A2–A5), the server repo's first deploy, which installs the
+# Caddyfile, the engine, the timer and the admin page's units (H12), and then turning the admin page on. Values for this
+# server come from host/host.conf.
 set -euo pipefail
 
 REPO=/srv/cbvps
+# The admin page (docs/admin.md): its account and group, the folder it writes requests to, and its units.
+ADMIN_ACCOUNT=cbvps-admin
+SPOOL=/var/spool/cbvps-admin
+ADMIN_UNITS=(cbvps-admin.service cbvps-admin-run.path)
 # The Node LTS line (H5). Raising it is a deliberate change: every project's engines.node must allow it.
 NODE_MAJOR=26
 
@@ -33,7 +38,9 @@ main() {
   node_from_nodesource
   caddy_server
   deploy_folders
+  admin_account
   first_deploy
+  admin_units
   echo "Done."
 }
 
@@ -54,6 +61,11 @@ put() {
   mkdir -p "$(dirname "$1")"
   printf '%s\n' "$2" >"$1"
   echo "Changed $1"
+}
+
+# Whether account $1 is in group $2, by the group database (so it is true before the account signs in again).
+in_group() {
+  [[ " $(id -nG "$1") " == *" $2 "* ]]
 }
 
 installed() {
@@ -188,11 +200,68 @@ deploy_folders() {
   fi
 }
 
+# The admin page's system account (docs/admin.md A4): no password, no shell, no sign-in, and in systemd-journal to
+# read logs. ADMIN_USER joins its group to open the page's socket through a tunnel (A2). The spool folder is where the
+# page writes requests (A5); only the account may use it, and the root handler trusts nothing in it.
+admin_account() {
+  if ! getent group "$ADMIN_ACCOUNT" >/dev/null; then
+    groupadd --system "$ADMIN_ACCOUNT"
+    echo "Made the group $ADMIN_ACCOUNT"
+  fi
+  if ! getent passwd "$ADMIN_ACCOUNT" >/dev/null; then
+    useradd --system --gid "$ADMIN_ACCOUNT" --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin \
+      "$ADMIN_ACCOUNT"
+    echo "Made the account $ADMIN_ACCOUNT, which the admin page runs as"
+  fi
+  if ! in_group "$ADMIN_ACCOUNT" systemd-journal; then
+    usermod -aG systemd-journal "$ADMIN_ACCOUNT"
+    echo "Added $ADMIN_ACCOUNT to systemd-journal, to read logs"
+  fi
+  if ! in_group "$ADMIN_USER" "$ADMIN_ACCOUNT"; then
+    usermod -aG "$ADMIN_ACCOUNT" "$ADMIN_USER"
+    echo "Added $ADMIN_USER to $ADMIN_ACCOUNT. Sign out and in once to reach the admin page (docs/admin.md §4)."
+  fi
+  if [[ -L $SPOOL || (-e $SPOOL && ! -d $SPOOL) ]]; then
+    echo "$SPOOL isn't a folder. Remove it, then run this again." >&2
+    exit 1
+  fi
+  if [[ ! -d $SPOOL ]]; then
+    install -d -o "$ADMIN_ACCOUNT" -g "$ADMIN_ACCOUNT" -m 700 "$SPOOL"
+    echo "Made $SPOOL, where the admin page leaves its requests"
+  elif [[ $(stat -c '%U:%G %a' "$SPOOL") != "$ADMIN_ACCOUNT:$ADMIN_ACCOUNT 700" ]]; then
+    chown "$ADMIN_ACCOUNT:$ADMIN_ACCOUNT" "$SPOOL"
+    chmod 700 "$SPOOL"
+    echo "Set $SPOOL to $ADMIN_ACCOUNT:$ADMIN_ACCOUNT, mode 700"
+  fi
+}
+
 # The server repo's first deploy installs its files (H12). After that the timer keeps them up to date.
 first_deploy() {
   if [[ -f /usr/local/lib/cbvps/deploy.sh ]]; then return 0; fi
   echo "Deploying the server repo for the first time"
   bash "$REPO/engine/deploy.sh" cbvps
+}
+
+# Turns the admin page on now that its account exists. The deploy that installed the units skipped them until then,
+# and turns them on itself only at the server repo's next commit (docs/admin.md A21).
+admin_units() {
+  local unit
+  for unit in "${ADMIN_UNITS[@]}"; do
+    if [[ ! -f /etc/systemd/system/$unit ]]; then
+      echo "The admin page's units aren't installed yet; the server repo's next deploy installs and turns them on."
+      return 0
+    fi
+  done
+  local reloaded=
+  for unit in "${ADMIN_UNITS[@]}"; do
+    if systemctl is-enabled --quiet "$unit" && systemctl is-active --quiet "$unit"; then continue; fi
+    if [[ -z $reloaded ]]; then
+      systemctl daemon-reload
+      reloaded=1
+    fi
+    systemctl enable --now --quiet "$unit"
+    echo "Turned on $unit"
+  done
 }
 
 main "$@"

@@ -1,15 +1,15 @@
 # cbvps: the Server Repo
 
-Everything server-wide on the VPS: the host setup script, the Caddy config every site shares, journald retention, the deploy engine that deploys this repo and every project on the server, and the landing page at `https://cbvps.tech`, a list of the projects. Bash for the server scripts, static HTML and CSS for the page, Node built-ins for the tests and the preview. No build step and no packages.
+Everything server-wide on the VPS: the host setup script, the Caddy config every site shares, journald retention, the deploy engine that deploys this repo and every project on the server, the landing page at `https://cbvps.tech`, a list of the projects, and the private admin page, reached by SSH tunnel. Bash for the server scripts, static HTML and CSS for the landing page, Node built-ins for the admin page, the tests and the previews. No build step and no packages.
 
 ## Source of Truth
 Every decision is in `docs/`. Read the relevant document before starting work.
 
 | Document | Covers |
 |---|---|
-| `docs/host.md` | The server: setup, Caddy, the project contract, the engine, deploys, the project list (H1–H20) |
+| `docs/host.md` | The server: setup, Caddy, the project contract, the engine, deploys, the project list (H1–H21) |
 | `docs/plan.md` | The landing page (C1–C10) |
-| `docs/admin.md` | The admin page: design and build plan, not built yet (A1–A21) |
+| `docs/admin.md` | The admin page: what it shows and does, the status files and request files it shares with the engine (A1–A21) |
 
 Each project documents its own app and its `deploy/` folder in its own repo (dndsheets: `docs/vps.md`).
 
@@ -19,21 +19,24 @@ Each project documents its own app and its `deploy/` folder in its own repo (dnd
 - **Adding a project** means a row in the project list (host.md §2) and a `<li>` in `public/Index.html`, together; the tests check they match.
 - **The engine runs as root on the live server.** Every absolute path in `engine/` goes through `CBVPS_ROOT`, so the tests can't touch the real `/etc`, even when they run as root during a deploy. Never read `site.conf` or an env file by running it.
 - **`host/cbvps-setup` is run by hand only**, never by the deploy.
+- **The admin page has no privilege.** `cbvps-admin.service` runs `admin/` in place from `/srv/cbvps/admin` as the `cbvps-admin` account, on a socket only its group opens. It reads the engine's status files and writes request files; only the engine (`deploy.sh --requests`, as root) acts on them, and trusts nothing in them (host.md H21, admin.md §3.3).
 - Anything on the VPS needs `sudo`, which only the user can type. Hand the user the commands (host.md §4, §5); don't plan on running them yourself.
 
 ## Commands
 - `npm test`: run the checks (`node --test`). The engine and `add-site` tests are Linux only and skipped on Windows; `CBVPS_TEST_ENGINE=1 npm test` runs them in Git Bash too
 - `npm run preview`: serve `public/` at `http://localhost:8080` with the same headers as Caddy
+- `npm run preview:admin`: serve the admin page with made-up projects on a port on `127.0.0.1` (it prints the URL)
 - No `npm install`: there are no packages
 
 ## Project Layout
 ```
 host/       cbvps-setup, host.conf (what is specific to this server), Caddyfile, journald.conf, cbvps.caddy
-engine/     deploy.sh (the engine), files (what the deploy installs), cbvps-deploy units, deploy, add-site
+engine/     deploy.sh (the engine), files (what the deploy installs), cbvps-deploy units, cbvps-admin units, deploy, add-site
 public/     the landing page: Index.html, Favicon.svg, css/
-scripts/    Preview.js
-test/       Host.test.js and Site.test.js (static), Engine.test.js and AddSite.test.js (behaviour), support/FakeServer.js
-docs/       host.md, plan.md
+admin/      the admin page: Server.js and its modules, css/Admin.css
+scripts/    Preview.js, PreviewAdmin.js
+test/       Host.test.js and Site.test.js (static), Engine.test.js, AddSite.test.js and Admin.test.js (behaviour), support/FakeServer.js
+docs/       host.md, plan.md, admin.md
 ```
 
 ## Code Standards
@@ -55,7 +58,7 @@ docs/       host.md, plan.md
 **Paths must match the file name's capitalization exactly.** Windows ignores capitalization in file names; Linux (the VPS) does not. The tests check every file the page uses.
 
 ### Page
-- No `<script>`, `<style>`, `style=`, or `on*=` attributes; the security policy (`default-src 'self'`) blocks them.
+- No `<script>`, `<style>`, `style=`, or `on*=` attributes; the security policy (`default-src 'self'`) blocks them. The admin page's HTML follows the same rule (admin.md A14).
 - Links to the page's own files are relative (`css/Site.css`), so it also opens straight from disk.
 
 ## Testing
