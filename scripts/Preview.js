@@ -1,7 +1,7 @@
 // @ts-check
 // Serves public/ on this computer to look at the page before deploying (plan.md §4): `npm run preview`, then open
-// http://localhost:8080. Sends the same headers as Caddy on the VPS (scripts/vps/cbvps.caddy), so a change the security
-// policy would block shows up here too. PORT changes the port.
+// http://localhost:8080. Sends the same headers as Caddy on the VPS (host/cbvps.caddy, and (common) in host/Caddyfile),
+// so a change the security policy would block shows up here too. PORT changes the port.
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
@@ -18,6 +18,7 @@ const HEADERS = {
   'Content-Security-Policy': "default-src 'self'; frame-ancestors 'none'",
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'same-origin',
+  'X-Robots-Tag': 'noindex, nofollow',
 };
 
 const server = createServer(async (request, response) => {

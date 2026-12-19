@@ -1,0 +1,198 @@
+#!/usr/bin/env bash
+# cbvps-setup (host.md H11): sets up a fresh Ubuntu 24.04 VPS, and is safe to run again; it says what it changes.
+# Always run by hand, never by the automatic deploy. The server repo's deploy installs it as /usr/local/bin/cbvps-setup.
+#   First time: sudo git clone https://github.com/cbacon46/cbvps.git /srv/cbvps && sudo /srv/cbvps/host/cbvps-setup
+#   Later:      sudo cbvps-setup
+# SSH key-only sign-in (H3), ufw (H4), fail2ban, unattended-upgrades and NodeSource Node (H5), Caddy, and the server
+# repo's first deploy, which installs the Caddyfile, the engine and the timer (H12). Values for this server come from
+# host/host.conf.
+set -euo pipefail
+
+REPO=/srv/cbvps
+# The Node LTS line (H5). Raising it is a deliberate change: every project's engines.node must allow it.
+NODE_MAJOR=24
+
+main() {
+  if [[ $EUID -ne 0 ]]; then
+    echo "Run as root: sudo cbvps-setup" >&2
+    exit 1
+  fi
+  if [[ ! -f $REPO/host/host.conf ]]; then
+    echo "Clone the server repo first: sudo git clone https://github.com/cbacon46/cbvps.git $REPO" >&2
+    exit 1
+  fi
+  ADMIN_USER=$(conf ADMIN_USER)
+  CERT_EMAIL=$(conf CERT_EMAIL)
+  DOMAIN=$(conf DOMAIN)
+  echo "Setting up for $ADMIN_USER, $DOMAIN, certificate notices to $CERT_EMAIL (host/host.conf)"
+
+  ssh_sign_in
+  packages
+  firewall
+  updates
+  node_from_nodesource
+  caddy_server
+  deploy_folders
+  first_deploy
+  echo "Done."
+}
+
+conf() {
+  local value
+  value=$(sed -n "s/^$1=//p" "$REPO/host/host.conf" | tail -n 1)
+  if [[ -z $value ]]; then
+    echo "host/host.conf has no $1." >&2
+    exit 1
+  fi
+  echo "$value"
+}
+
+# Writes a file when its content differs, and says so. Returns 1 when nothing changed.
+#   $1 the file, $2 the content
+put() {
+  if [[ -f $1 ]] && [[ $(cat "$1") == "$2" ]]; then return 1; fi
+  mkdir -p "$(dirname "$1")"
+  printf '%s\n' "$2" >"$1"
+  echo "Changed $1"
+}
+
+installed() {
+  dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q 'install ok installed'
+}
+
+# Installs the packages not installed yet, and says which.
+#   $@ the packages
+apt_install() {
+  local missing=() package
+  for package in "$@"; do
+    if ! installed "$package"; then missing+=("$package"); fi
+  done
+  if [[ ${#missing[@]} -eq 0 ]]; then return 0; fi
+  echo "Installing ${missing[*]}"
+  apt-get update -qq
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${missing[@]}" >/dev/null
+}
+
+# Adds an apt repository with its signing key, when it isn't there yet.
+#   $1 the name, $2 the key's URL, $3 the source line (with signed-by pointing at /etc/apt/keyrings/$1.gpg)
+apt_repository() {
+  local keyring=/etc/apt/keyrings/$1.gpg
+  if [[ ! -f $keyring ]]; then
+    mkdir -p /etc/apt/keyrings
+    curl -fsSL "$2" | gpg --dearmor -o "$keyring"
+    chmod 644 "$keyring"
+    echo "Added the signing key $keyring"
+  fi
+  if put "/etc/apt/sources.list.d/$1.list" "$3"; then apt-get update -qq; fi
+}
+
+# H3: key-only sign-in, no root sign-in. Refuses while the admin account has no key, so it can't lock you out.
+ssh_sign_in() {
+  local keys
+  keys=$(getent passwd "$ADMIN_USER" | cut -d: -f6)/.ssh/authorized_keys
+  if ! id -nG "$ADMIN_USER" 2>/dev/null | grep -qw sudo; then
+    echo "$ADMIN_USER doesn't exist or isn't in the sudo group. Make it first (host.md §5 step 2)." >&2
+    exit 1
+  fi
+  if [[ ! -s $keys ]]; then
+    echo "$ADMIN_USER has no SSH key in $keys. Add one before password sign-in is turned off." >&2
+    exit 1
+  fi
+  # Already so (set by hand, say): nothing to change.
+  local effective
+  effective=$(sshd -T 2>/dev/null)
+  if grep -qx 'passwordauthentication no' <<<"$effective" && grep -qx 'kbdinteractiveauthentication no' <<<"$effective" &&
+    grep -qx 'permitrootlogin no' <<<"$effective" && grep -qx 'pubkeyauthentication yes' <<<"$effective"; then
+    return 0
+  fi
+  # The first value sshd reads wins, and its drop-ins are read in name order, so 00- comes before cloud-init's 50-.
+  if put /etc/ssh/sshd_config.d/00-cbvps.conf "# Key-only sign-in, no root (host.md H3). Written by cbvps-setup.
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+PubkeyAuthentication yes"; then
+    sshd -t
+    systemctl reload ssh
+    echo "Reloaded ssh"
+  fi
+}
+
+packages() {
+  apt_install ca-certificates curl gnupg git ufw fail2ban unattended-upgrades
+}
+
+# H4: only SSH, HTTP and HTTPS come in. ufw says which rules it added or skipped.
+firewall() {
+  if ! ufw status | grep -q '^Status: active'; then
+    ufw default deny incoming
+    ufw default allow outgoing
+  fi
+  # A rule added by hand may read 22, 22/tcp or OpenSSH.
+  local port rules pattern
+  rules=$(ufw status)
+  for port in 22 80 443; do
+    pattern="^$port(/tcp)? +ALLOW"
+    if [[ $port == 22 ]]; then pattern="^(22(/tcp)?|OpenSSH) +ALLOW"; fi
+    if ! grep -qE "$pattern" <<<"$rules"; then ufw allow "$port/tcp"; fi
+  done
+  if ! ufw status | grep -q '^Status: active'; then ufw --force enable; fi
+  systemctl enable --now --quiet fail2ban
+}
+
+# H5: security updates install themselves, and the server never reboots by itself.
+updates() {
+  put /etc/apt/apt.conf.d/20auto-upgrades 'APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";' || true
+  # Off unless something turned it on.
+  if apt-config dump | grep -q '^Unattended-Upgrade::Automatic-Reboot "true"'; then
+    put /etc/apt/apt.conf.d/52cbvps-unattended-upgrades '// No automatic reboot (host.md H5). Written by cbvps-setup.
+Unattended-Upgrade::Automatic-Reboot "false";' || true
+  fi
+}
+
+# H5: Node from NodeSource, held to one LTS line, preferred over Ubuntu's own nodejs. A Node already installed keeps
+# its repository settings; only its version is checked.
+node_from_nodesource() {
+  if ! installed nodejs; then
+    put /etc/apt/preferences.d/nodesource "Package: nodejs
+Pin: origin deb.nodesource.com
+Pin-Priority: 600" || true
+    apt_repository nodesource https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
+      "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_$NODE_MAJOR.x nodistro main"
+    apt_install nodejs
+  fi
+  if [[ $(node -p 'process.versions.node.split(".")[0]') != "$NODE_MAJOR" ]]; then
+    echo "Node is $(node -v), not $NODE_MAJOR. Check: apt-cache policy nodejs" >&2
+    exit 1
+  fi
+}
+
+# Caddy from its own repository. The deploy installs the Caddyfile; the sites folder is where each project's file goes.
+caddy_server() {
+  if ! installed caddy; then
+    apt_repository caddy-stable https://dl.cloudsmith.io/public/caddy/stable/gpg.key \
+      "deb [signed-by=/etc/apt/keyrings/caddy-stable.gpg] https://dl.cloudsmith.io/public/caddy/stable/deb/debian any-version main"
+    apt_install caddy
+  fi
+  if [[ ! -d /etc/caddy/sites ]]; then
+    mkdir -p /etc/caddy/sites
+    echo "Made /etc/caddy/sites"
+  fi
+}
+
+deploy_folders() {
+  if [[ ! -f /etc/cbvps/sites ]]; then
+    mkdir -p /etc/cbvps
+    touch /etc/cbvps/sites
+    echo "Made /etc/cbvps/sites, the list of projects the timer deploys"
+  fi
+}
+
+# The server repo's first deploy installs its files (H12). After that the timer keeps them up to date.
+first_deploy() {
+  if [[ -f /usr/local/lib/cbvps/deploy.sh ]]; then return 0; fi
+  echo "Deploying the server repo for the first time"
+  bash "$REPO/engine/deploy.sh" cbvps
+}
+
+main "$@"

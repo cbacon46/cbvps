@@ -1,7 +1,7 @@
 // @ts-check
-// Checks the page against plan.md: the project list matches the projects table (C3), the page needs nothing the
-// security policy blocks (C6), every file it uses exists with the exact capitalization Linux needs, and the Caddy
-// site file serves public/ with the page as its index (C5).
+// Checks the page against plan.md: the project list matches the project list in host.md §2 (C3), the page needs
+// nothing the security policy blocks (C6), every file it uses exists with the exact capitalization Linux needs, and
+// the Caddy site file serves public/ with the page as its index (C5).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -11,14 +11,14 @@ import { fileURLToPath } from 'node:url';
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const PUBLIC_DIR = join(ROOT, 'public');
 const PAGE = readFileSync(join(PUBLIC_DIR, 'Index.html'), 'utf8');
-const PLAN = readFileSync(join(ROOT, 'docs', 'plan.md'), 'utf8');
-const CADDY = readFileSync(join(ROOT, 'scripts', 'vps', 'cbvps.caddy'), 'utf8');
+const HOST_DOC = readFileSync(join(ROOT, 'docs', 'host.md'), 'utf8');
+const CADDY = readFileSync(join(ROOT, 'host', 'cbvps.caddy'), 'utf8');
 const DOMAIN = 'cbvps.tech';
 
-/** Subdomains in the projects table of plan.md §3: rows that start with a `name.cbvps.tech` cell. */
+/** Subdomains in the project list of host.md §2: rows that start with a `name.cbvps.tech` cell. */
 function plannedSubdomains() {
-  const section = PLAN.split(/^## /m).find((part) => part.startsWith('3.'));
-  assert.ok(section, 'plan.md has a §3');
+  const section = HOST_DOC.split(/^## /m).find((part) => part.startsWith('2. Projects'));
+  assert.ok(section, 'host.md has a §2 Projects');
   return [...section.matchAll(/^\| `([a-z0-9-]+)\.cbvps\.tech` \|/gm)].map((match) => match[1]).sort();
 }
 
@@ -40,9 +40,9 @@ function existsExactly(relativePath) {
   return true;
 }
 
-test('the page lists exactly the projects in the plan, in either direction', () => {
+test('the page lists exactly the projects in host.md, in either direction', () => {
   const planned = plannedSubdomains();
-  assert.ok(planned.length > 0, 'the projects table has at least one row');
+  assert.ok(planned.length > 0, 'the project list has at least one row');
   const listed = pageProjects().map(({ href }) => /^https:\/\/([a-z0-9-]+)\.cbvps\.tech\/$/.exec(href)?.[1]).sort();
   assert.deepEqual(listed, planned);
 });
@@ -82,18 +82,20 @@ test('every file the page and its CSS use exists, with the same capitalization',
 });
 
 test('Caddy serves public/ with Index.html as the index and the security headers', () => {
-  assert.match(CADDY, /^cbvps\.tech \{$/m);
+  assert.match(CADDY, /^\{\{DOMAIN\}\} \{$/m);
   assert.match(CADDY, /root \* \/srv\/cbvps\/public$/m, 'serves public/, never the clone (C5)');
   assert.match(CADDY, /index Index\.html$/m);
   assert.ok(existsExactly('Index.html'));
   assert.match(CADDY, /Content-Security-Policy "default-src 'self'; frame-ancestors 'none'"/);
   assert.match(CADDY, /X-Content-Type-Options "nosniff"/);
   assert.match(CADDY, /Referrer-Policy "same-origin"/);
-  assert.match(CADDY, /Strict-Transport-Security "max-age=\d+"/);
+  // HSTS, compression and noindex come from (common) in the main Caddyfile (Host.test.js).
+  assert.match(CADDY, /^\timport common$/m);
 });
 
 test('Caddy redirects www to the bare domain, keeping the path', () => {
-  const block = /^www\.cbvps\.tech \{\n([\s\S]*?)^\}/m.exec(CADDY);
-  assert.ok(block, 'there is a www.cbvps.tech site (C8)');
-  assert.equal(block[1].trim(), 'redir https://cbvps.tech{uri} permanent', 'it only redirects');
+  const block = /^www\.\{\{DOMAIN\}\} \{\n([\s\S]*?)^\}/m.exec(CADDY);
+  assert.ok(block, 'there is a www site (C8)');
+  const lines = block[1].trim().split('\n').map((line) => line.trim());
+  assert.deepEqual(lines, ['import common', 'redir https://{{DOMAIN}}{uri} permanent'], 'it only redirects');
 });

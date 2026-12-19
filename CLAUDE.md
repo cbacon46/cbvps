@@ -1,33 +1,44 @@
-# cbvps.tech Landing Page
+# cbvps: the Server Repo
 
-The page at `https://cbvps.tech`: a list of the projects running on the VPS, each a link to its subdomain. Static HTML and CSS that Caddy serves directly, with no JavaScript, no build step, and no packages.
+Everything server-wide on the VPS: the host setup script, the Caddy config every site shares, journald retention, the deploy engine that deploys this repo and every project on the server, and the landing page at `https://cbvps.tech`, a list of the projects. Bash for the server scripts, static HTML and CSS for the page, Node built-ins for the tests and the preview. No build step and no packages.
 
 ## Source of Truth
-Every decision is in `docs/plan.md` (C1–C10). Read it before starting work. The VPS itself (Caddy, DNS, firewall) is set up in the dndsheets repo's `docs/vps.md`.
+Every decision is in `docs/`. Read the relevant document before starting work.
+
+| Document | Covers |
+|---|---|
+| `docs/host.md` | The server: setup, Caddy, the project contract, the engine, deploys, the project list (H1–H20) |
+| `docs/plan.md` | The landing page (C1–C10) |
+
+Each project documents its own app and its `deploy/` folder in its own repo (dndsheets: `docs/vps.md`).
 
 ## Rules for Claude
-- If the work needs a decision changed, **stop and ask**. Once the change is agreed, update the decision table in `docs/plan.md`.
+- If the work needs a decision changed, **stop and ask**. Once the change is agreed, update that document's decision table.
 - **Never add a package**, a script on the page, or a file from another host (C2, C9). Ask first if something seems to need one.
-- **Adding a project** means a row in the projects table (plan §3) and a `<li>` in `public/Index.html`, together; the tests check they match.
-- Deploying needs `sudo` on the VPS, which only the user can type. Hand the user the commands from plan §4 and §5; don't plan on running them yourself.
+- **Adding a project** means a row in the project list (host.md §2) and a `<li>` in `public/Index.html`, together; the tests check they match.
+- **The engine runs as root on the live server.** Every absolute path in `engine/` goes through `CBVPS_ROOT`, so the tests can't touch the real `/etc`, even when they run as root during a deploy. Never read `site.conf` or an env file by running it.
+- **`host/cbvps-setup` is run by hand only**, never by the deploy.
+- Anything on the VPS needs `sudo`, which only the user can type. Hand the user the commands (host.md §4, §5); don't plan on running them yourself.
 
 ## Commands
+- `npm test`: run the checks (`node --test`). The engine and `add-site` tests are Linux only and skipped on Windows; `CBVPS_TEST_ENGINE=1 npm test` runs them in Git Bash too
 - `npm run preview`: serve `public/` at `http://localhost:8080` with the same headers as Caddy
-- `npm test`: run the checks (`node --test`)
 - No `npm install`: there are no packages
 
 ## Project Layout
 ```
-public/       what Caddy serves: Index.html, Favicon.svg, css/
-scripts/      Preview.js; vps/ holds the Caddy site file the deploy installs
-test/         checks on the page and the Caddy file
-docs/         plan.md
-deploy.sh     the deploy, run on the VPS with sudo
+host/       cbvps-setup, host.conf (what is specific to this server), Caddyfile, journald.conf, cbvps.caddy
+engine/     deploy.sh (the engine), files (what the deploy installs), cbvps-deploy units, deploy, add-site
+public/     the landing page: Index.html, Favicon.svg, css/
+scripts/    Preview.js; one-off/ holds scripts for the switch from dndsheets' own deploy, to delete after it
+test/       Host.test.js and Site.test.js (static), Engine.test.js and AddSite.test.js (behaviour), support/FakeServer.js
+docs/       host.md, plan.md
 ```
 
 ## Code Standards
 - **Modules:** ES modules (`"type": "module"`), Node built-ins only
-- **Style:** 2-space indent (tabs in `*.caddy`, as `caddy fmt` writes them), single quotes, semicolons, LF line endings (enforced by `.editorconfig` and `.gitattributes`). No formatter
+- **Shell:** bash with `set -euo pipefail`. Scripts the deploy installs and may replace while they run (`engine/deploy.sh`, `add-site`, `cbvps-setup`) keep everything in functions with `main "$@"` on the last line; one-line wrappers (`engine/deploy`) and the one-off scripts needn't. `set -e` doesn't apply inside a function called from `if`, `||` or `&&`, so a step that must stop the deploy is called on its own line or checked by hand, and the exit trap puts things back
+- **Style:** 2-space indent (tabs in `*.caddy` and the Caddyfile, as `caddy fmt` writes them), single quotes, semicolons, LF line endings (enforced by `.editorconfig` and `.gitattributes`). No formatter
 - **Types:** `// @ts-check` at the top of JS files; JSDoc types on functions
 
 ### Naming
@@ -35,8 +46,8 @@ deploy.sh     the deploy, run on the VPS with sudo
 |---|---|
 | JS, CSS, HTML, and SVG files | `PascalCase` (`Site.css`) |
 | Folders | lowercase |
-| Server config files | lowercase, named for the site (`cbvps.caddy`) |
-| Variables and functions | `camelCase` |
+| Shell scripts and server config files | lowercase (`add-site`, `cbvps.caddy`, `host.conf`); commands installed in `/usr/local/bin` have no extension. `host/Caddyfile` keeps the name Caddy gives it |
+| Variables and functions | `camelCase` in JS; in bash, `snake_case` functions and locals, `UPPER_SNAKE_CASE` globals |
 | Constants | `UPPER_SNAKE_CASE` |
 | CSS classes | `kebab-case` |
 
@@ -47,7 +58,8 @@ deploy.sh     the deploy, run on the VPS with sudo
 - Links to the page's own files are relative (`css/Site.css`), so it also opens straight from disk.
 
 ## Testing
-- `node:test` only. The checks are in `test/Site.test.js`.
+- `node:test` only. Static checks run anywhere; the engine is tested through its command line against a throwaway server (`test/support/FakeServer.js`): a root folder, git repos standing in for GitHub, and stand-ins for `systemctl`, `caddy`, `curl`, `sudo` and `flock` on `PATH`.
+- The server repo's deploy runs these tests on the VPS before installing anything, so a red test stops a broken engine going live.
 
 ## Git
 - One branch per piece of work (`feature/add-project-x`).

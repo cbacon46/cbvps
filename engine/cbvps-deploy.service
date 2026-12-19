@@ -1,0 +1,13 @@
+# Automatic deploys (host.md H16): the server repo first, then each project in /etc/cbvps/sites. cbvps-deploy.timer
+# starts it every minute; the server repo's deploy installs both in /etc/systemd/system.
+# Output: journalctl -u cbvps-deploy
+[Unit]
+Description=Deploy the server repo and each project when their branch moves
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/cbvps/deploy.sh --auto
+# A project's deploy takes a minute or two (packages, tests, health check); stop a run that hangs.
+TimeoutStartSec=30min
