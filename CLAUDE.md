@@ -9,6 +9,7 @@ Every decision is in `docs/`. Read the relevant document before starting work.
 |---|---|
 | `docs/host.md` | The server: setup, Caddy, the project contract, the engine, deploys, the project list (H1–H20) |
 | `docs/plan.md` | The landing page (C1–C10) |
+| `docs/admin.md` | The admin page: design and build plan, not built yet (A1–A21) |
 
 Each project documents its own app and its `deploy/` folder in its own repo (dndsheets: `docs/vps.md`).
 
