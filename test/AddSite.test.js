@@ -26,7 +26,7 @@ function addSite(...args) {
 function assertRefused(/** @type {import('./support/FakeServer.js').Run} */ run, pattern) {
   assert.notEqual(run.status, 0);
   assert.match(run.stderr, pattern);
-  assert.ok(!run.log.some((line) => /^(useradd|ssh-keygen|sudo) /.test(line)), `nothing made:\n${run.log.join('\n')}`);
+  assert.ok(!run.log.some((line) => /^(useradd|ssh-keygen|setpriv|sudo) /.test(line)), `nothing made:\n${run.log.join('\n')}`);
   assert.ok(!server.exists('etc/gamma'));
   assert.ok(!server.read('etc/cbvps/sites').includes('gamma'));
 }

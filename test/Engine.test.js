@@ -32,8 +32,10 @@ test('a project whose branch moved is fast-forwarded, tested, installed, restart
   assert.deepEqual(hooks, ['backup', 'install', 'test', 'migrate'].map(
     (hook) => `hook ${hook} in alpha from=${from} to=${to} keep=3 port=3101`,
   ));
-  assert.ok(run.log.includes('sudo -u alpha env'), 'hooks run as the project account');
-  assert.ok(run.log.includes('sudo -u alpha git'), 'git runs as the project account');
+  assert.ok(run.log.includes('setpriv alpha env'), 'hooks run as the project account');
+  assert.ok(run.log.includes('setpriv alpha git'), 'git runs as the project account');
+  // setpriv, not sudo, so switching accounts every minute leaves nothing in the journal.
+  assert.ok(!run.log.some((line) => line.startsWith('sudo ')), 'no sudo');
   assert.equal(server.read('etc/systemd/system/alpha.service'), server.read('srv/alpha/deploy/files/etc/systemd/system/alpha.service'));
   assert.ok(server.exists('etc/caddy/sites/alpha.caddy'));
   assert.deepEqual(server.read('var/lib/alpha/deploy/installed').trim().split('\n'), [

@@ -58,7 +58,7 @@ docs/       host.md, plan.md
 - Links to the page's own files are relative (`css/Site.css`), so it also opens straight from disk.
 
 ## Testing
-- `node:test` only. Static checks run anywhere; the engine is tested through its command line against a throwaway server (`test/support/FakeServer.js`): a root folder, git repos standing in for GitHub, and stand-ins for `systemctl`, `caddy`, `curl`, `sudo` and `flock` on `PATH`.
+- `node:test` only. Static checks run anywhere; the engine is tested through its command line against a throwaway server (`test/support/FakeServer.js`): a root folder, git repos standing in for GitHub, and stand-ins for `systemctl`, `caddy`, `curl`, `setpriv`, `sudo` and `flock` on `PATH`.
 - The server repo's deploy runs these tests on the VPS before installing anything, so a red test stops a broken engine going live.
 
 ## Git
