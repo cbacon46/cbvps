@@ -1,6 +1,6 @@
 # The Server: Host Setup and Deploys
 
-**Status:** v1.2 (moved here from the dndsheets repo's `docs/vps.md` V1–V5, V10's retention and V11–V13; one deploy engine for every project; H14: accounts switched with `setpriv`; the live server switched over on 2026-12-19) · **Updated:** 2026-12-19
+**Status:** v1.3 (H19: `add-site` takes a branch; v1.2: moved here from the dndsheets repo's `docs/vps.md` V1–V5, V10's retention and V11–V13; one deploy engine for every project; H14: accounts switched with `setpriv`; the live server switched over on 2026-12-19) · **Updated:** 2026-12-19
 **Related:** [plan.md](plan.md) (the landing page, C1–C10) · each project's own deploy doc (dndsheets: its `docs/vps.md`)
 **Host:** Ubuntu 24.04 at `129.121.161.74`, admin account and domains in [host/host.conf](../host/host.conf)
 
@@ -25,7 +25,7 @@
 | H16 | **One timer, one lock:** `cbvps-deploy.timer` runs the engine every minute. It deploys the server repo first: when its `master` moved, it runs the repo's `node --test` on a copy **before** installing anything, then installs the files (H12) and uses the new engine for the rest of the run; if the tests fail, the old engine carries on. Then each project in `/etc/cbvps/sites`, in order, each with its own `hold` and `failed` markers in `/var/lib/<name>/deploy/`. One project's failure doesn't stop the next |
 | H17 | **Leftover files:** the engine lists what it installed for each project in `/var/lib/<name>/deploy/installed`. When a file drops out of `deploy/files/` (including on a rollback), the next deploy stops and disables it if it is a unit, deletes it, and reloads systemd or Caddy |
 | H18 | **`deploy`:** `deploy <name> [commit]` deploys or rolls back a project by hand, waiting for the lock (the timer skips quietly when it is busy). A commit writes `hold`; `deploy <name>` with no commit clears it. `deploy` alone lists each project's commit and its hold and failed state. `deploy cbvps` deploys the server repo by hand, then the projects as the timer would; `deploy cbvps --check` prints how each file it installs would change, and changes nothing (it only fetches) |
-| H19 | **`add-site <name> <port> <git-ssh-url>`:** checks the name and port aren't in use (every `/srv/*/deploy/site.conf`), makes the account, folders and env file (`PORT`, `HOST=127.0.0.1`), makes a read-only deploy key and waits while you add it on GitHub, clones, adds the name to `/etc/cbvps/sites`, deploys, and prints the DNS record to add |
+| H19 | **`add-site <name> <port> <git-ssh-url> [branch]`:** checks the name and port aren't in use (every `/srv/*/deploy/site.conf`), makes the account, folders and env file (`PORT`, `HOST=127.0.0.1`), makes a read-only deploy key and waits while you add it on GitHub, clones the given branch, or the repo's default branch when none is given (for a project whose `site.conf` follows a branch other than its default, such as finnequipment's `vps`; the engine follows the `BRANCH` in the commit the clone checks out, so the clone must start on a branch that has `deploy/site.conf`), adds the name to `/etc/cbvps/sites`, deploys, and prints the DNS record to add |
 | H20 | **No `remove-site`:** retiring a project is rare and destructive, so it stays by hand (§6) |
 
 ## 2. Projects and Ports
@@ -37,7 +37,7 @@ The landing page lists these (plan C3); the tests check `public/Index.html` agai
 
 The landing page itself is static, at the bare domain, with no port.
 
-**Adding a project:** `sudo add-site <name> <port> git@github.com:<owner>/<repo>.git` once its repo has a `deploy/` folder (§3). Then add the DNS record it prints, a row above, and a `<li>` in `public/Index.html` (copy the existing one); `npm test` fails until both are there. Take the next free port.
+**Adding a project:** `sudo add-site <name> <port> git@github.com:<owner>/<repo>.git [branch]` once its repo has a `deploy/` folder (§3) on that branch (default: the repo's default branch). Then add the DNS record it prints, a row above, and a `<li>` in `public/Index.html` (copy the existing one); `npm test` fails until both are there. Take the next free port.
 
 ## 3. The Project Contract
 What a project's repo holds in `deploy/` (H13):

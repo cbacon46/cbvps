@@ -31,10 +31,10 @@ function assertRefused(/** @type {import('./support/FakeServer.js').Run} */ run,
   assert.ok(!server.read('etc/cbvps/sites').includes('gamma'));
 }
 
-test('add-site needs a name, a port and a git SSH address', { skip: LINUX_ONLY }, () => {
-  assertRefused(addSite(), /^Usage: add-site <name> <port> <git-ssh-url>/m);
+test('add-site needs a name, a port and a git SSH address, and takes a branch', { skip: LINUX_ONLY }, () => {
+  assertRefused(addSite(), /^Usage: add-site <name> <port> <git-ssh-url> \[branch\]/m);
   assertRefused(addSite('gamma', '3103'), /^Usage: add-site/m);
-  assertRefused(addSite('gamma', '3103', URL, 'extra'), /^Usage: add-site/m);
+  assertRefused(addSite('gamma', '3103', URL, 'vps', 'extra'), /^Usage: add-site/m);
 });
 
 test('add-site refuses a name that isn\'t lowercase letters, digits and dashes, or is the server repo\'s', { skip: LINUX_ONLY }, () => {
@@ -53,6 +53,17 @@ test('add-site refuses an address that isn\'t a git SSH address', { skip: LINUX_
   for (const url of ['https://github.com/someone/gamma.git', 'github.com/someone/gamma', 'gamma']) {
     assertRefused(addSite('gamma', '3103', url), /isn't a git SSH address/);
   }
+});
+
+test('add-site refuses a branch that isn\'t a valid branch name', { skip: LINUX_ONLY }, () => {
+  for (const branch of ['-vps', 'two words', 'a..b', 'ends/', 'with~tilde']) {
+    assertRefused(addSite('gamma', '3103', URL, branch), new RegExp(`"${branch}" can't be a branch name`));
+  }
+});
+
+test('add-site checks a valid branch name no differently from no branch', { skip: LINUX_ONLY }, () => {
+  server.addProject('alpha', { port: 3101 });
+  assertRefused(addSite('gamma', '3101', URL, 'feature/vps'), /Port 3101 is already alpha's/);
 });
 
 test('add-site refuses a name or a port another project uses', { skip: LINUX_ONLY }, () => {
