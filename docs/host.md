@@ -34,6 +34,7 @@ The landing page lists these (plan C3); the tests check `public/Index.html` agai
 | Subdomain | Project | Repo | Port |
 |---|---|---|---|
 | `dndsheets.cbvps.tech` | D&D Sheets | `cbacon46/dndsheets` | 3001 |
+| `finnequipment.cbvps.tech` | CB & Sons Equipment (staging; follows `vps`) | `cbacon46/finnequipment` | 3002 |
 
 The landing page itself is static, at the bare domain, with no port.
 
