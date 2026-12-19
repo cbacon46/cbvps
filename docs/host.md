@@ -1,6 +1,6 @@
 # The Server: Host Setup and Deploys
 
-**Status:** v1.1 (moved here from the dndsheets repo's `docs/vps.md` V1–V5, V10's retention and V11–V13; one deploy engine for every project; H14: accounts switched with `setpriv`) · **Updated:** 2026-12-19
+**Status:** v1.2 (moved here from the dndsheets repo's `docs/vps.md` V1–V5, V10's retention and V11–V13; one deploy engine for every project; H14: accounts switched with `setpriv`; the live server switched over on 2026-12-19) · **Updated:** 2026-12-19
 **Related:** [plan.md](plan.md) (the landing page, C1–C10) · each project's own deploy doc (dndsheets: its `docs/vps.md`)
 **Host:** Ubuntu 24.04 at `129.121.161.74`, admin account and domains in [host/host.conf](../host/host.conf)
 
@@ -93,9 +93,9 @@ For a new server. Steps 1–2 by hand, the rest by `cbvps-setup`, which is safe 
    ```
    It turns password and root sign-in off (refusing if the admin account has no key), sets up `ufw` (H4), `fail2ban` and `unattended-upgrades` (H3, H5), Node LTS from NodeSource (H5), Caddy, and `/etc/cbvps/sites`, then deploys the server repo, which installs the Caddyfile, the engine and the timer (H12). Later, `sudo cbvps-setup`
 4. [x] Open the landing page and check it
-5. [ ] Each project: `sudo add-site …` (§2)
+5. [x] Each project: `sudo add-site …` (§2). dndsheets was set up by hand before `add-site` existed (its `docs/vps.md` §5)
 
-On this server, steps 2–6 of the old dndsheets checklist did the same by hand; `cbvps-setup` has yet to be run once to confirm it changes nothing.
+On this server, steps 2–6 of the old dndsheets checklist did the same by hand. On 2026-12-19 the server repo's first deploy installed its files and took over dndsheets' deploys, and `sudo cbvps-setup` confirmed it changes nothing.
 
 ## 6. Retiring a Project
 By hand (H20). `<name>` is the project:

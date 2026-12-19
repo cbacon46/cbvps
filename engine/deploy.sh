@@ -581,7 +581,6 @@ server_step() {
   finish_install
   SERVER_PUT_BACK=
   systemctl enable --now --quiet cbvps-deploy.timer
-  one_off_switch_from_dndsheets_deploy
   rm -f "$SERVER_STATE/failed"
   say "Deployed ${latest:0:7}."
 }
@@ -641,35 +640,8 @@ show_differences() {
     fi
   done <"$rendered.list"
   rm -rf "$rendered" "$rendered.list"
-  if [[ -e $ROOT/etc/systemd/system/dndsheets-deploy.timer || -e $ROOT/etc/systemd/system/dndsheets-deploy.service ]]; then
-    echo "One-off: would remove dndsheets-deploy.timer and .service and /etc/systemd/journald.conf.d/dndsheets.conf, and add dndsheets to /etc/cbvps/sites."
-    differ=1
-  fi
   if [[ $differ -eq 0 ]]; then echo "No differences."; fi
 }
-
-# ---- ONE-OFF: the switch from dndsheets' own deploy (spec decision 22). Delete this function, its call in server_step
-# and its lines in show_differences once the live server has run it. ---------------------------------------------
-one_off_switch_from_dndsheets_deploy() {
-  local units=$ROOT/etc/systemd/system
-  if [[ ! -e $units/dndsheets-deploy.timer && ! -e $units/dndsheets-deploy.service ]]; then return 0; fi
-  say "One-off: retiring dndsheets' own deploy timer."
-  systemctl disable --now --quiet dndsheets-deploy.timer || true
-  rm -f "$units/dndsheets-deploy.timer" "$units/dndsheets-deploy.service"
-  systemctl daemon-reload
-  if [[ -e $ROOT/etc/systemd/journald.conf.d/dndsheets.conf ]]; then
-    rm -f "$ROOT/etc/systemd/journald.conf.d/dndsheets.conf"
-    systemctl restart systemd-journald
-  fi
-  # The old /usr/local/bin/deploy was replaced with the server repo's files above.
-  mkdir -p "$(dirname "$SITES")"
-  touch "$SITES"
-  if [[ -d $ROOT/srv/dndsheets ]] && ! grep -qx dndsheets "$SITES"; then
-    echo dndsheets >>"$SITES"
-    say "   Added dndsheets to ${SITES#"$ROOT"}"
-  fi
-}
-# ---- END ONE-OFF ---------------------------------------------------------------------------------------------------
 
 # ---- Status ------------------------------------------------------------------------------------------------------
 
