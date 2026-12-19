@@ -337,6 +337,35 @@ test('the history links each entry to its deploy log, except one run by hand, wh
   assert.equal((await send(port, '/project/alpha/deploy-log?at=2026-01-01T00%3A00%3A00Z')).status, 404);
 });
 
+test('entries that started in the same second each link to their own deploy log', async (t) => {
+  const root = makeRoot(t);
+  writeFixture(root);
+  const same = '2026-12-19T11:00:00Z';
+  writeStatus(root, 'alpha', {
+    history: [
+      [same, 'timer', 'deploy', ALPHA[2], ALPHA[1], 'ok', '', 3],
+      [same, 'timer', 'deploy', ALPHA[1], ALPHA[0], 'failed', 'test', 1],
+      [same, 'admin', 'rollback', ALPHA[0], ALPHA[2], 'ok', '', 0],
+    ],
+  });
+  const { port } = await serve(t, root);
+  const page = (await send(port, '/project/alpha')).body;
+  const at = `at=${encodeURIComponent(same)}`;
+  // Newest first on the page; numbered from the oldest, so a link stays right as the history grows.
+  const links = [...page.matchAll(/href="\/project\/alpha\/deploy-log\?([^"]*)"/g)].map((match) => match[1]);
+  assert.deepEqual(links, [`${at}&amp;n=3`, `${at}&amp;n=2`, `${at}&amp;n=1`]);
+
+  const heading = async (/** @type {string} */ query) =>
+    /<h1>(.*?)<\/h1>/.exec((await send(port, `/project/alpha/deploy-log?${query}`)).body)?.[1];
+  assert.equal(await heading(`${at}&n=1`), 'deploy <span class="ok">ok</span>');
+  assert.equal(await heading(`${at}&n=2`), 'deploy <span class="bad">failed at test</span>');
+  assert.equal(await heading(`${at}&n=3`), 'rollback <span class="ok">ok</span>');
+  assert.equal(await heading(at), 'deploy <span class="ok">ok</span>', 'no number is the first');
+  for (const bad of ['4', '0', 'x', '1e1']) {
+    assert.equal((await send(port, `/project/alpha/deploy-log?${at}&n=${bad}`)).status, 404, bad);
+  }
+});
+
 test('logs: a unit that isn\'t the project\'s is refused before journalctl runs, and the sizes are fixed', async (t) => {
   const root = makeRoot(t);
   writeFixture(root);
