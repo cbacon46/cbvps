@@ -3,7 +3,8 @@
 // Linux only: they are skipped on Windows, and run on the VPS during the server repo's own deploy, before installing.
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, symlinkSync } from 'node:fs';
+import { join } from 'node:path';
 import { ENGINE, FakeServer } from './support/FakeServer.js';
 
 const LINUX_ONLY = process.platform === 'win32' && !process.env.CBVPS_TEST_ENGINE ? 'the engine runs on Linux' : false;
@@ -158,6 +159,7 @@ test('a Caddy file that fails caddy validate is put back, and the old commit wit
   assert.notEqual(goodHead, first);
   assert.ok(!run.log.includes('systemctl reload caddy'));
   assert.ok(!run.log.some((line) => line.startsWith('systemctl restart')));
+  assert.deepEqual(server.history('alpha').map(({ result, step }) => [result, step]), [['ok', ''], ['failed', 'files']]);
 });
 
 test('one project\'s failure doesn\'t stop the next', { skip: LINUX_ONLY }, () => {
@@ -193,6 +195,7 @@ test('a failed health check prints the rollback command and records the failure'
   assert.match(run.stderr, new RegExp(`Roll back with: deploy alpha ${first}`));
   assert.equal(server.head('alpha'), latest, 'the new code stays: it was restarted');
   assert.equal(server.read('var/lib/alpha/deploy/failed').trim(), latest);
+  assert.deepEqual(server.history('alpha').map(({ result, step }) => [result, step]), [['failed', 'health']]);
 });
 
 test('the timer leaves quietly when another deploy holds the lock', { skip: LINUX_ONLY }, () => {
@@ -300,6 +303,7 @@ test('when the server repo\'s Caddy file fails caddy validate, every server file
   assert.equal(server.head('cbvps'), good);
   assert.equal(server.read('var/lib/cbvps/deploy/failed').trim(), broken);
   assert.ok(!run.log.includes('systemctl reload caddy'));
+  assert.deepEqual(server.history('cbvps').map(({ result, step }) => [result, step]), [['ok', ''], ['failed', 'files']]);
 });
 
 test('`deploy cbvps --check` prints how each server file would change, and changes nothing', { skip: LINUX_ONLY }, () => {
@@ -340,4 +344,411 @@ test('hooks get the env file as systemd reads it: spaces and quotes kept, nothin
   });
   const run = server.deploy('--auto');
   assert.ok(run.log.includes('env greeting=hello from the env file quoted=a quoted value dollar=cost$5 $(echo ran)'), run.log.join('\n'));
+});
+
+// ---- The status folder and the history (admin.md §3.1, §3.2) ---------------------------------------------------
+
+const HASH = /^[0-9a-f]{40}$/;
+const UTC = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/;
+const GIT_DATE = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d([+-]\d\d:\d\d|Z)$/;
+
+/** The mode of a file under the fake server's root, e.g. '644'. @param {string} path */
+function mode(path) {
+  return (statSync(server.at(path)).mode & 0o777).toString(8);
+}
+
+test('a deploy writes the status folder and a history line, with the running marker there only while it runs', { skip: LINUX_ONLY }, () => {
+  const first = server.addProject('alpha', { port: 3101 });
+  // The migrate hook shows what the running marker said during the deploy.
+  const latest = server.commit('alpha', {
+    'deploy/hooks/migrate': 'echo "running: $(cat "$CBVPS_ROOT/var/lib/cbvps/status/alpha/running")" >>"$CBVPS_TEST_LOG"\n',
+  }, 'Show\tthe marker');
+
+  const run = server.deploy('--auto');
+  assert.equal(run.status, 0, run.output);
+
+  const marker = run.log.find((line) => line.startsWith('running: '));
+  assert.ok(marker, run.log.join('\n'));
+  const [action, trigger, start] = marker.slice('running: '.length).split('\t');
+  assert.equal(action, 'deploy');
+  assert.equal(trigger, 'timer');
+  assert.match(start, UTC);
+  assert.ok(!server.exists('var/lib/cbvps/status/alpha/running'), 'the marker goes when the deploy ends');
+
+  const snapshot = server.snapshot('alpha');
+  assert.deepEqual(Object.keys(snapshot), ['NAME', 'COMMIT', 'COMMIT_DATE', 'SUBJECT', 'BRANCH', 'PORT', 'HEALTH_PATH',
+    'WAITING', 'HOLD', 'FAILED', 'UPDATED']);
+  assert.equal(snapshot.NAME, 'alpha');
+  assert.equal(snapshot.COMMIT, latest);
+  assert.match(snapshot.COMMIT_DATE, GIT_DATE);
+  assert.equal(snapshot.SUBJECT, 'Show the marker', 'a tab in a subject is a space');
+  assert.equal(snapshot.BRANCH, 'master');
+  assert.equal(snapshot.PORT, '3101');
+  assert.equal(snapshot.HEALTH_PATH, '/healthz');
+  assert.equal(snapshot.WAITING, '0');
+  assert.equal(snapshot.HOLD, '');
+  assert.equal(snapshot.FAILED, '');
+  assert.match(snapshot.UPDATED, UTC);
+
+  const commits = server.read('var/lib/cbvps/status/alpha/commits').split('\n');
+  assert.equal(commits.pop(), '', 'lines end in a newline');
+  assert.deepEqual(commits.map((line) => line.split('\t').length), [3, 3]);
+  assert.deepEqual(commits.map((line) => [line.split('\t')[0], line.split('\t')[2]]), [[latest, 'Show the marker'], [first, 'First commit']]);
+  assert.match(commits[0].split('\t')[1], GIT_DATE);
+  assert.equal(server.read('var/lib/cbvps/status/alpha/units'), 'alpha.service\n');
+
+  const history = server.history('alpha');
+  assert.equal(history.length, 1);
+  assert.deepEqual({ ...history[0], start: '', seconds: '' },
+    { start: '', trigger: 'timer', action: 'deploy', from: first, to: latest, result: 'ok', step: '', seconds: '' });
+  assert.equal(history[0].start, start);
+  assert.match(history[0].seconds, /^\d+$/);
+
+  if (process.platform !== 'win32') {
+    assert.equal(mode('var/lib/cbvps/status'), '755');
+    assert.equal(mode('var/lib/cbvps/status/alpha'), '755');
+    for (const file of ['snapshot', 'commits', 'units', 'history']) assert.equal(mode(`var/lib/cbvps/status/alpha/${file}`), '644', file);
+  }
+});
+
+test('a failed hook records the step it stopped at, and the status shows the failed commit', { skip: LINUX_ONLY }, () => {
+  const first = server.addProject('alpha');
+  const broken = server.commit('alpha', { 'tests-fail': '' });
+  const run = server.deploy('alpha');
+  assert.notEqual(run.status, 0);
+
+  assert.deepEqual(server.history('alpha').map(({ trigger, action, from, to, result, step }) => ({ trigger, action, from, to, result, step })),
+    [{ trigger: 'hand', action: 'deploy', from: first, to: broken, result: 'failed', step: 'test' }]);
+  const snapshot = server.snapshot('alpha');
+  assert.equal(snapshot.COMMIT, first, 'the old commit is back');
+  assert.equal(snapshot.FAILED, broken);
+  assert.equal(snapshot.WAITING, '1');
+  assert.ok(!server.exists('var/lib/cbvps/status/alpha/running'));
+
+  server.commit('alpha', { 'tests-fail': null, 'deploy/hooks/backup': 'exit 3\n' });
+  server.deploy('--auto');
+  assert.equal(server.history('alpha')[1].step, 'backup');
+});
+
+test('a rollback is a rollback line; a timer pass that deploys nothing writes no line but still refreshes the status', { skip: LINUX_ONLY }, () => {
+  const first = server.addProject('alpha');
+  const second = server.commit('alpha', { 'README.md': 'v2\n' });
+  assert.equal(server.deploy('alpha').status, 0);
+  assert.equal(server.deploy('alpha', first.slice(0, 7)).status, 0);
+
+  const history = server.history('alpha');
+  assert.deepEqual(history.map(({ action, from, to, result }) => ({ action, from, to, result })), [
+    { action: 'deploy', from: first, to: second, result: 'ok' },
+    { action: 'rollback', from: second, to: first, result: 'ok' },
+  ]);
+  assert.equal(server.snapshot('alpha').HOLD, first);
+  assert.equal(server.snapshot('alpha').WAITING, '1');
+
+  // On hold: fetched, so the new commit is counted, but not deployed.
+  server.commit('alpha', { 'README.md': 'v3\n' });
+  server.write('var/lib/cbvps/status/alpha/snapshot', 'stale\n');
+  const held = server.deploy('--auto');
+  assert.equal(held.status, 0, held.output);
+  assert.equal(held.output, '', 'quietly');
+  assert.equal(server.history('alpha').length, 2, 'no line');
+  assert.equal(server.snapshot('alpha').WAITING, '2');
+  assert.equal(server.snapshot('alpha').HOLD, first);
+
+  // Nothing to deploy: the same.
+  assert.equal(server.deploy('alpha').status, 0);
+  server.write('var/lib/cbvps/status/alpha/snapshot', 'stale\n');
+  const idle = server.deploy('--auto');
+  assert.equal(idle.output, '');
+  assert.equal(server.history('alpha').length, 3);
+  assert.equal(server.snapshot('alpha').WAITING, '0');
+  assert.equal(server.snapshot('alpha').HOLD, '');
+});
+
+test('`deploy <name> --restart` restarts the service only, checks health, and changes no marker', { skip: LINUX_ONLY }, () => {
+  const first = server.addProject('alpha', { port: 3101 });
+  server.commit('alpha', { 'README.md': 'v2\n' });
+  assert.equal(server.deploy('alpha', first).status, 0);
+
+  const run = server.deploy('alpha', '--restart');
+  assert.equal(run.status, 0, run.output);
+  assert.deepEqual(run.log.filter((line) => line.startsWith('systemctl')), ['systemctl restart alpha.service']);
+  assert.ok(run.log.includes('curl http://127.0.0.1:3101/healthz'));
+  assert.equal(run.log.filter((line) => line.startsWith('hook ')).length, 0, 'no hooks');
+  assert.equal(server.head('alpha'), first, 'no checkout');
+  assert.equal(server.read('var/lib/alpha/deploy/hold').trim(), first, 'still on hold');
+  const last = server.history('alpha').at(-1);
+  assert.deepEqual({ ...last, start: '', seconds: '' },
+    { start: '', trigger: 'hand', action: 'restart', from: first, to: first, result: 'ok', step: '', seconds: '' });
+
+  server.healthFails(true);
+  const failed = server.deploy('alpha', '--restart');
+  assert.notEqual(failed.status, 0);
+  assert.match(failed.stderr, /health check failed/);
+  assert.equal(server.history('alpha').at(-1).step, 'health');
+  assert.ok(!server.exists('var/lib/alpha/deploy/failed'), 'a restart records no failed commit');
+
+  const cbvps = server.deploy('cbvps', '--restart');
+  assert.notEqual(cbvps.status, 0);
+  assert.match(cbvps.stderr, /no service to restart/);
+});
+
+test('the history keeps the last 20 lines', { skip: LINUX_ONLY }, () => {
+  const first = server.addProject('alpha');
+  const old = Array.from({ length: 20 }, (_, i) =>
+    `2026-01-${String(i + 1).padStart(2, '0')}T00:00:00Z\ttimer\tdeploy\t${first}\t${first}\tok\t\t${i}\n`);
+  server.write('var/lib/cbvps/status/alpha/history', old.join(''));
+
+  assert.equal(server.deploy('alpha', '--restart').status, 0);
+  const history = server.history('alpha');
+  assert.equal(history.length, 20);
+  assert.equal(history[0].start, '2026-01-02T00:00:00Z', 'the oldest went');
+  assert.equal(history[18].start, '2026-01-20T00:00:00Z');
+  assert.equal(history[19].action, 'restart');
+});
+
+test('the trigger is timer for --auto, hand otherwise, and only those and admin are taken from CBVPS_TRIGGER', { skip: LINUX_ONLY }, () => {
+  server.addProject('alpha');
+  server.deploy('alpha', '--restart');
+  server.deployWith({ CBVPS_TRIGGER: 'admin' }, 'alpha', '--restart');
+  server.deployWith({ CBVPS_TRIGGER: 'someone' }, 'alpha', '--restart');
+  server.commit('alpha', { 'README.md': 'v2\n' });
+  server.deployWith({ CBVPS_TRIGGER: 'hand' }, '--auto');
+  assert.deepEqual(server.history('alpha').map(({ trigger }) => trigger), ['hand', 'admin', 'hand', 'timer']);
+});
+
+test('the server repo has its own status folder and history', { skip: LINUX_ONLY }, () => {
+  const first = server.addServerRepo();
+  const latest = server.commit('cbvps', { 'README.md': 'v2\n' });
+  const run = server.deploy('--auto');
+  assert.equal(run.status, 0, run.output);
+
+  const snapshot = server.snapshot('cbvps');
+  assert.deepEqual(Object.keys(snapshot), ['NAME', 'COMMIT', 'COMMIT_DATE', 'SUBJECT', 'BRANCH', 'WAITING', 'FAILED', 'UPDATED']);
+  assert.equal(snapshot.NAME, 'cbvps');
+  assert.equal(snapshot.COMMIT, latest);
+  assert.equal(snapshot.BRANCH, 'master');
+  assert.equal(snapshot.WAITING, '0');
+  const units = server.read('var/lib/cbvps/status/cbvps/units').trim().split('\n');
+  assert.deepEqual(units.slice(0, 2), ['cbvps-deploy.service', 'cbvps-deploy.timer']);
+  assert.ok(units.every((unit) => /^[a-z-]+\.(service|timer|path)$/.test(unit)), units.join(', '));
+  assert.deepEqual(server.read('var/lib/cbvps/status/cbvps/commits').trim().split('\n').map((line) => line.split('\t')[0]), [latest, first]);
+  assert.deepEqual(server.history('cbvps').map(({ trigger, action, from, to, result, step }) => ({ trigger, action, from, to, result, step })),
+    [{ trigger: 'timer', action: 'deploy', from: first, to: latest, result: 'ok', step: '' }]);
+  assert.ok(!server.exists('var/lib/cbvps/status/cbvps/running'));
+
+  // Nothing to do: no line, the status still rewritten.
+  server.write('var/lib/cbvps/status/cbvps/snapshot', 'stale\n');
+  assert.equal(server.deploy('--auto').output, '');
+  assert.equal(server.history('cbvps').length, 1);
+  assert.equal(server.snapshot('cbvps').COMMIT, latest);
+
+  // Failing tests stop it at test.
+  const broken = server.commit('cbvps', { 'test/Fail.test.js': "import { test } from 'node:test';\ntest('fails', () => { throw new Error('no'); });\n" });
+  server.deploy('cbvps');
+  assert.deepEqual(server.history('cbvps').map(({ trigger, result, step, to }) => ({ trigger, result, step, to }))[1],
+    { trigger: 'hand', result: 'failed', step: 'test', to: broken });
+  assert.equal(server.snapshot('cbvps').FAILED, broken);
+  assert.equal(server.snapshot('cbvps').WAITING, '1');
+});
+
+test('`deploy` alone also shows each project\'s last history line', { skip: LINUX_ONLY }, () => {
+  server.addServerRepo();
+  const first = server.addProject('alpha');
+  const broken = server.commit('alpha', { 'tests-fail': '' });
+  server.commit('cbvps', { 'README.md': 'v2\n' });
+  server.deploy('--auto');
+  server.addProject('beta', { port: 3102 });
+
+  const run = server.deploy();
+  assert.equal(run.status, 0, run.output);
+  assert.match(run.stdout, /^ +last: deploy ok, [0-9a-f]{7} -> [0-9a-f]{7}, by timer at \S+Z \(\d+s\)$/m);
+  assert.match(run.stdout, new RegExp(`^ +last: deploy failed at test, ${first.slice(0, 7)} -> ${broken.slice(0, 7)}, by timer at \\S+Z \\(\\d+s\\)$`, 'm'));
+  assert.equal(run.stdout.match(/last:/g)?.length, 2, 'beta has no history yet');
+});
+
+test('a killed run\'s running marker is cleared by the next run that takes the lock', { skip: LINUX_ONLY }, () => {
+  server.addProject('alpha');
+  server.write('var/lib/cbvps/status/alpha/running', 'deploy\ttimer\t2026-01-01T00:00:00Z\n');
+  server.deploy('--auto');
+  assert.ok(!server.exists('var/lib/cbvps/status/alpha/running'));
+});
+
+// ---- The admin page's units (admin.md A21) ---------------------------------------------------------------------
+
+test('without the admin account, the server repo installs the admin page\'s units but enables none', { skip: LINUX_ONLY }, () => {
+  server.addServerRepo();
+  server.addAdminUnits();
+  const run = server.deploy('--auto');
+  assert.equal(run.status, 0, run.output);
+  assert.ok(server.exists('etc/systemd/system/cbvps-admin.service'));
+  assert.ok(server.exists('etc/systemd/system/cbvps-admin-run.path'));
+  assert.ok(!run.log.some((line) => /systemctl (enable|restart).*cbvps-admin/.test(line)), run.log.join('\n'));
+  assert.equal(run.stdout.match(/run `sudo cbvps-setup`/g)?.length, 1, run.output);
+});
+
+test('with the admin account, the units are enabled, and the service restarted only when admin/ or its unit changed', { skip: LINUX_ONLY }, () => {
+  server.addServerRepo();
+  server.addAccount('cbvps-admin');
+  server.addAdminUnits();
+  const enable = 'systemctl enable --now --quiet cbvps-admin.service cbvps-admin-run.path';
+  const restart = 'systemctl restart cbvps-admin.service';
+
+  const units = server.deploy('--auto');
+  assert.equal(units.status, 0, units.output);
+  assert.ok(units.log.includes(enable), units.log.join('\n'));
+  assert.doesNotMatch(units.stdout, /run `sudo cbvps-setup`/);
+
+  server.commit('cbvps', { 'admin/Server.js': '// @ts-check\n' });
+  const code = server.deploy('--auto');
+  assert.ok(code.log.includes(enable));
+  assert.ok(code.log.includes(restart), 'admin/ changed');
+
+  const unit = readFileSync(join(server.base, 'work', 'cbvps', 'engine', 'cbvps-admin.service'), 'utf8');
+  server.commit('cbvps', { 'engine/cbvps-admin.service': `${unit}# Changed\n` });
+  const unitChanged = server.deploy('--auto');
+  assert.ok(unitChanged.log.includes(restart), 'its unit changed');
+  assert.ok(unitChanged.log.indexOf(restart) > unitChanged.log.indexOf('systemctl daemon-reload'), 'after systemd reloaded it');
+
+  server.commit('cbvps', { 'README.md': 'v2\n' });
+  const other = server.deploy('--auto');
+  assert.equal(other.status, 0, other.output);
+  assert.ok(other.log.includes(enable));
+  assert.ok(!other.log.includes(restart), 'nothing of the admin changed');
+});
+
+test('a failure enabling the admin page doesn\'t fail the server repo\'s deploy', { skip: LINUX_ONLY }, () => {
+  server.addServerRepo();
+  server.addAccount('cbvps-admin');
+  const latest = server.addAdminUnits();
+  server.write('../bin/systemctl', '#!/bin/sh\necho "systemctl $*" >>"$CBVPS_TEST_LOG"\ncase "$*" in *cbvps-admin*) exit 1 ;; esac\n');
+  const run = server.deploy('--auto');
+  assert.equal(run.status, 0, run.output);
+  assert.match(run.stderr, /Enabling the admin page's units failed/);
+  assert.equal(server.head('cbvps'), latest);
+  assert.ok(!server.exists('var/lib/cbvps/deploy/failed'));
+  assert.equal(server.history('cbvps')[0].result, 'ok');
+});
+
+// ---- Requests from the admin page (admin.md §3.3) --------------------------------------------------------------
+
+/** Runs the request handler, with the test's own user standing in for the cbvps-admin account. */
+function handleRequests(owner = server.user) {
+  return server.deployWith({ CBVPS_TEST_ADMIN_ACCOUNT: owner }, '--requests');
+}
+
+test('each request runs the engine as `deploy` would, with the trigger admin, and its file is removed', { skip: LINUX_ONLY }, () => {
+  const serverFirst = server.addServerRepo();
+  const first = server.addProject('alpha', { port: 3101 });
+  const second = server.commit('alpha', { 'README.md': 'v2\n' });
+  const serverLatest = server.commit('cbvps', { 'README.md': 'v2\n' });
+
+  server.request('alpha', 'redeploy\n');
+  const redeploy = handleRequests();
+  assert.equal(redeploy.status, 0, redeploy.output);
+  assert.equal(server.head('alpha'), second);
+  assert.ok(!server.exists('var/spool/cbvps-admin/alpha'));
+
+  server.request('alpha', `rollback ${first}\n`);
+  assert.equal(handleRequests().status, 0);
+  assert.equal(server.head('alpha'), first);
+  assert.equal(server.read('var/lib/alpha/deploy/hold').trim(), first);
+
+  // No final newline is fine too.
+  server.request('alpha', 'restart');
+  const restart = handleRequests();
+  assert.ok(restart.log.includes('systemctl restart alpha.service'), restart.log.join('\n'));
+  assert.equal(server.head('alpha'), first);
+
+  server.request('cbvps', 'deploy\n');
+  const deploy = handleRequests();
+  assert.equal(deploy.status, 0, deploy.output);
+  assert.equal(server.head('cbvps'), serverLatest);
+  assert.notEqual(serverLatest, serverFirst);
+  assert.ok(!server.exists('var/spool/cbvps-admin/cbvps'));
+
+  assert.deepEqual(server.history('alpha').map(({ trigger, action, from, to, result }) => ({ trigger, action, from, to, result })), [
+    { trigger: 'admin', action: 'deploy', from: first, to: second, result: 'ok' },
+    { trigger: 'admin', action: 'rollback', from: second, to: first, result: 'ok' },
+    { trigger: 'admin', action: 'restart', from: first, to: first, result: 'ok' },
+  ]);
+  assert.deepEqual(server.history('cbvps').map(({ trigger, action, to }) => ({ trigger, action, to })),
+    [{ trigger: 'admin', action: 'deploy', to: serverLatest }]);
+});
+
+test('the handler runs every request waiting, one after another', { skip: LINUX_ONLY }, () => {
+  server.addProject('alpha', { port: 3101 });
+  server.addProject('beta', { port: 3102 });
+  server.request('alpha', 'restart\n');
+  server.request('beta', 'restart\n');
+  const run = handleRequests();
+  assert.equal(run.status, 0, run.output);
+  assert.ok(run.log.includes('systemctl restart alpha.service'));
+  assert.ok(run.log.includes('systemctl restart beta.service'));
+  assert.deepEqual(run.log.filter((line) => line.startsWith('flock ') && !line.includes('-n')).length, 0, 'the lock was free');
+});
+
+test('a bad request is dropped, logged without its content, and its file removed; nothing runs', { skip: LINUX_ONLY }, () => {
+  const names = ['malformed', 'not-hex', 'upper-hex', 'extra-lines', 'blank-line', 'crlf', 'nul', 'long', 'project-deploy', 'folder'];
+  server.write('etc/cbvps/sites', `${names.join('\n')}\n`);
+  const hash = 'a'.repeat(40);
+  server.request('malformed', 'redeploy now\n');
+  server.request('not-hex', `rollback ${'g'.repeat(40)}\n`);
+  server.request('upper-hex', `rollback ${'A'.repeat(40)}\n`);
+  server.request('extra-lines', 'restart\nredeploy\n');
+  server.request('blank-line', 'restart\n\n');
+  server.request('crlf', 'restart\r\n');
+  server.request('nul', 'restart\0\n');
+  server.request('long', `rollback ${hash}${'0'.repeat(100)}\n`);
+  server.request('project-deploy', 'deploy\n');
+  server.request('cbvps', 'redeploy\n');
+  server.request('gamma', 'redeploy\n');
+  server.request('Upper', 'redeploy\n');
+  server.request('folder/inside', 'redeploy\n');
+  // The admin's own file being written, and not yet linked into place: left alone.
+  server.request('.alpha.1234', 'redeploy\n');
+
+  const run = handleRequests();
+  assert.equal(run.status, 0, run.output);
+  assert.deepEqual(run.log, [], 'nothing ran');
+  for (const name of [...names, 'cbvps', 'gamma', 'Upper']) {
+    assert.ok(!server.exists(`var/spool/cbvps-admin/${name}`), `${name} removed`);
+  }
+  assert.ok(server.exists('var/spool/cbvps-admin/.alpha.1234'), 'a dot-name is left alone');
+  assert.equal(run.stderr.match(/^Dropped the request file /gm)?.length, 13, run.stderr);
+  assert.match(run.stderr, /^Dropped the request file gamma: not a project in \/etc\/cbvps\/sites\.$/m);
+  assert.match(run.stderr, /^Dropped the request file folder: not a regular file\.$/m);
+  assert.match(run.stderr, /^Dropped the request file \?pper: /m, 'a name is printed only in the characters a name may have');
+  assert.match(run.stderr, /^Dropped the request file cbvps: not a request /m);
+  for (const content of ['now', 'ggg', 'AAA', '000']) assert.ok(!run.output.includes(content), `"${content}" isn't logged`);
+  assert.ok(!server.exists('var/lib/cbvps/status'), 'no status written');
+});
+
+test('a request file not owned by the admin account is dropped', { skip: LINUX_ONLY }, () => {
+  server.addProject('alpha');
+  server.request('alpha', 'restart\n');
+  const run = handleRequests('someone-else');
+  assert.equal(run.status, 0, run.output);
+  assert.deepEqual(run.log, []);
+  assert.ok(!server.exists('var/spool/cbvps-admin/alpha'));
+  assert.match(run.stderr, /Dropped the request file alpha: not owned by someone-else/);
+});
+
+const NO_SYMLINKS = LINUX_ONLY || (process.platform === 'win32' ? 'Windows makes symlinks for administrators only' : false);
+
+test('a request that is a symlink is dropped without following it, and the link removed', { skip: NO_SYMLINKS }, () => {
+  server.addProject('alpha');
+  server.write('target', 'restart\n');
+  server.write('var/spool/cbvps-admin/.keep', '');
+  symlinkSync(server.at('target'), server.at('var/spool/cbvps-admin/alpha'));
+  const run = handleRequests();
+  assert.deepEqual(run.log, []);
+  assert.match(run.stderr, /Dropped the request file alpha: not a regular file/);
+  assert.ok(!existsSync(server.at('var/spool/cbvps-admin/alpha')) && server.exists('target'), 'the link went, not its target');
+});
+
+test('the handler takes no arguments, and leaves quietly when there is no spool folder', { skip: LINUX_ONLY }, () => {
+  assert.notEqual(server.deploy('--requests', 'alpha').status, 0);
+  const run = handleRequests();
+  assert.equal(run.status, 0, run.output);
+  assert.equal(run.output, '');
 });

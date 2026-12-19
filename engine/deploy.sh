@@ -1,15 +1,19 @@
 #!/usr/bin/env bash
 # The deploy engine (host.md H13–H18). The server repo's deploy installs it as /usr/local/lib/cbvps/deploy.sh; the
 # `deploy` command runs it with sudo, and cbvps-deploy.timer runs it with --auto every minute.
-#   deploy                    list each project's commit and its hold and failed state
+#   deploy                    list each project's commit, its hold and failed state, and its last deploy
 #   deploy <name>             deploy the newest commit of the project's BRANCH, and clear a hold
 #   deploy <name> <commit>    deploy that commit (a rollback), and hold automatic deploys of the project
+#   deploy <name> --restart   restart the project's service and check its health (admin.md A10)
 #   deploy cbvps              deploy the server repo's newest master, then run the projects as the timer does
 #   deploy cbvps --check      print how the server files would change, and change nothing
 #   deploy.sh --auto          the timer: the server repo, then each project in /etc/cbvps/sites, when they moved
+#   deploy.sh --requests      the admin page's requests in /var/spool/cbvps-admin (admin.md §3.3)
 # Each project's steps are in host.md §4. Git and the hooks run as the project's account; only installing files,
-# systemctl and reloading Caddy run as root. CBVPS_ROOT puts every absolute path under another folder, for the
-# tests (test/support/FakeServer.js).
+# systemctl and reloading Caddy run as root. Every deploy, rollback and restart writes the project's status folder
+# and a line of its history in /var/lib/cbvps/status/<name>/, for the admin page (admin.md §3.1, §3.2); so does every
+# timer pass, without the history line. CBVPS_ROOT puts every absolute path under another folder, for the tests
+# (test/support/FakeServer.js).
 set -euo pipefail
 
 ROOT=${CBVPS_ROOT:-}
@@ -21,8 +25,13 @@ SITES=$ROOT/etc/cbvps/sites
 ENGINE=$ROOT/usr/local/lib/cbvps/deploy.sh
 LOCK_FILE=$ROOT/run/cbvps-deploy.lock
 CADDYFILE=$ROOT/etc/caddy/Caddyfile
+STATUS_ROOT=$ROOT/var/lib/cbvps/status
+SPOOL=$ROOT/var/spool/cbvps-admin
 NAME_PATTERN='^[a-z][a-z0-9-]*$'
 HEALTH_TRIES=20
+# The admin page's account (admin.md A4): the only owner a request file may have. A test can name its own user.
+ADMIN_ACCOUNT=cbvps-admin
+if [[ -n $ROOT && -n ${CBVPS_TEST_ADMIN_ACCOUNT:-} ]]; then ADMIN_ACCOUNT=$CBVPS_TEST_ADMIN_ACCOUNT; fi
 
 SELF=$(readlink -f "${BASH_SOURCE[0]}")
 # What this copy of the engine is, to tell whether the server repo's deploy installed a different one.
@@ -40,17 +49,26 @@ SERVER_COPY= SERVER_PUT_BACK= SERVER_FAILED=
 # Files being installed (begin_install): where the ones they replace are kept, and which changed. On a failure, the
 # exit trap puts them all back.
 SAVED= CHANGED=()
+# Who started this run, for the history: timer, hand or admin (set_trigger).
+TRIGGER=hand
+# The deploy, rollback or restart under way (begin_action), for the exit trap's history line: the action, its commits,
+# when it started, and the step it is on (host.md §4), which is where it stopped if it fails.
+ACTION= FROM= TO= START_EPOCH= START_TIME= STEP=
+# The request being read (read_request): the engine's arguments for it, or why it was dropped.
+REQUEST=() WHY=
 
 # Everything is in functions, and the last line runs main, so bash has read the whole file before it runs any of it:
 # the server repo's deploy can replace this file while it runs.
 main() {
   if [[ -z $ROOT && $EUID -ne 0 ]]; then
-    echo "Run as root: deploy [name [commit]]" >&2
+    echo "Run as root: deploy [name [commit | --restart]]" >&2
     exit 1
   fi
+  set_trigger "${1:-}"
   case ${1:-} in
     '') list_status ;;
     --auto) take_lock --auto; auto_run ;;
+    --requests) shift; handle_requests "$@" ;;
     # Internal: started by this script, which holds the lock.
     --projects) internal; projects_pass ;;
     --server-step) internal; server_step "$2" ;;
@@ -62,10 +80,28 @@ main() {
 }
 
 usage() {
-  echo "Usage: deploy                  list the projects" >&2
-  echo "       deploy <name> [commit]  deploy a project, or roll it back to a commit" >&2
-  echo "       deploy cbvps [--check]  deploy the server repo, or show what it would change" >&2
+  echo "Usage: deploy                    list the projects" >&2
+  echo "       deploy <name> [commit]    deploy a project, or roll it back to a commit" >&2
+  echo "       deploy <name> --restart   restart a project's service and check its health" >&2
+  echo "       deploy cbvps [--check]    deploy the server repo, or show what it would change" >&2
   exit 1
+}
+
+# The timer's runs are `timer`, the admin page's requests `admin`, and anything else `hand` (admin.md §3.2). The
+# processes this one starts get it in CBVPS_TRIGGER, the only place another value is taken from.
+#   $1 the first argument
+set_trigger() {
+  case $1 in
+    --auto) TRIGGER=timer ;;
+    --requests) TRIGGER=admin ;;
+    *)
+      case ${CBVPS_TRIGGER:-} in
+        timer | hand | admin) TRIGGER=$CBVPS_TRIGGER ;;
+        *) TRIGGER=hand ;;
+      esac
+      ;;
+  esac
+  export CBVPS_TRIGGER=$TRIGGER
 }
 
 internal() {
@@ -83,6 +119,8 @@ take_lock() {
   fi
   # Children inherit the lock through file descriptor 9.
   export CBVPS_LOCK_HELD=1
+  # Every running marker is written under the lock, so one still there now was left by a run that was killed.
+  rm -f "$STATUS_ROOT"/*/running
 }
 
 # --auto: the server repo first, then the projects (H16). The server repo's step runs as its own process, so its failure
@@ -142,17 +180,19 @@ refuse() {
 as_account() { setpriv --reuid="$NAME" --regid="$NAME" --init-groups --reset-env -- "$@"; }
 git_p() { as_account git -C "$DIR" "$@"; }
 
-# `deploy <name> [commit]`: waits for the lock, then deploys. A commit holds automatic deploys until a deploy with no
-# commit (H18).
+# `deploy <name> [commit | --restart]`: waits for the lock, then deploys, or restarts. A commit holds automatic deploys
+# until a deploy with no commit (H18).
 project_manual() {
   if [[ $# -gt 2 ]]; then usage; fi
   local name=$1 commit=${2:-}
-  if [[ ! $name =~ $NAME_PATTERN ]] || ! site_names | grep -qx -- "$name"; then
+  if [[ ! $name =~ $NAME_PATTERN ]] || ! grep -qx -- "$name" <<<"$(site_names)"; then
     echo "$name isn't a project in $SITES. Projects: $(site_names | tr '\n' ' ')" >&2
     exit 1
   fi
   take_lock
-  if [[ -n $commit ]]; then
+  if [[ $commit == --restart ]]; then
+    restart_project "$name"
+  elif [[ -n $commit ]]; then
     deploy_project "$name" rollback "$commit"
   else
     deploy_project "$name" manual
@@ -166,14 +206,21 @@ deploy_project() {
   local mode=$2
   if [[ ! -d $DIR/.git ]]; then refuse "There is no clone at $DIR."; fi
   mkdir -p "$STATE"
+  # From here, however the run ends, the exit trap rewrites the status folder.
+  trap on_exit EXIT
 
-  # 1–2. The markers, and fetching
-  if [[ $mode == auto && -f $STATE/hold ]]; then return 0; fi
+  # 1–2. The markers, and fetching. A project on hold is still fetched, quietly, so its status counts the commits
+  # waiting.
+  if [[ $mode == auto && -f $STATE/hold ]]; then
+    git_p fetch --quiet origin 2>/dev/null || true
+    return 0
+  fi
   git_p fetch --quiet origin
   local previous target branch=
   previous=$(git_p rev-parse HEAD)
   if [[ $mode == rollback ]]; then
     if ! target=$(git_p rev-parse --verify --quiet "$3^{commit}"); then refuse "There is no commit $3."; fi
+    begin_action rollback "$previous" "$target"
     echo "$target" >"$STATE/hold"
     say "Automatic deploys of $NAME are on hold until \`deploy $NAME\` runs with no commit."
   else
@@ -181,13 +228,14 @@ deploy_project() {
     target=$(git_p rev-parse "origin/$branch")
     if [[ $mode == auto ]]; then
       if [[ $target == "$previous" || $target == "$(cat "$STATE/failed" 2>/dev/null)" ]]; then return 0; fi
+      begin_action deploy "$previous" "$target"
       say "$branch moved to ${target:0:7}; deploying."
     else
+      begin_action deploy "$previous" "$target"
       rm -f "$STATE/hold"
     fi
     RECORD=$target
   fi
-  trap on_exit EXIT
   DEPLOYING=$target
 
   # 3. What the commit being deployed says, then the backup
@@ -195,10 +243,12 @@ deploy_project() {
   check_port
   check_node "$target"
   check_files "$target"
+  STEP=backup
   say "1. Back up"
   if ! run_backup_hook "$previous" "$target"; then refuse "The backup hook failed. Nothing changed."; fi
 
   # 4. Fast-forward, or check out the commit
+  STEP=checkout
   say "2. Check out"
   PUT_BACK=$previous
   if [[ -n $branch ]]; then
@@ -215,39 +265,78 @@ deploy_project() {
   say "   ${previous:0:7} -> ${target:0:7} $(git_p log -1 --format=%s)"
 
   # 5–7. The hooks
+  STEP=install
   say "3. Install"
   run_hook install "$previous" "$target" || refuse "The install hook failed."
+  STEP=test
   say "4. Test"
   run_hook test "$previous" "$target" || refuse "The tests failed."
+  STEP=migrate
   say "5. Migrate"
   run_hook migrate "$previous" "$target" || refuse "The migrate hook failed."
 
   # 8–9. The files
+  STEP=files
   say "6. Install files"
   install_project_files
   PUT_BACK=
 
   # 10–11. Restart and check
+  STEP=restart
   say "7. Restart"
   systemctl restart "$NAME.service"
+  STEP=health
   say "8. Health check"
-  local url="http://127.0.0.1:$PORT$HEALTH_PATH" attempt code
-  for ((attempt = 1; attempt <= HEALTH_TRIES; attempt++)); do
-    # Quiet: the first tries usually come before the app is listening.
-    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "$url" || true)
-    if [[ $code == 200 ]]; then
-      say "Deployed ${target:0:7}."
-      return 0
-    fi
-    sleep 0.5
-  done
+  if healthy; then
+    say "Deployed ${target:0:7}."
+    return 0
+  fi
   echo "$NAME: The health check failed. See: journalctl -u $NAME -n 50" >&2
   echo "$NAME: Roll back with: deploy $NAME $previous" >&2
   exit 1
 }
 
+# 11. Asks http://127.0.0.1:$PORT$HEALTH_PATH for a 200, HEALTH_TRIES times, half a second apart.
+healthy() {
+  local url="http://127.0.0.1:$PORT$HEALTH_PATH" attempt code
+  for ((attempt = 1; attempt <= HEALTH_TRIES; attempt++)); do
+    # Quiet: the first tries usually come before the app is listening.
+    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "$url" || true)
+    if [[ $code == 200 ]]; then return 0; fi
+    sleep 0.5
+  done
+  return 1
+}
+
+# `deploy <name> --restart` (admin.md A10): restarts <name>.service only, not the project's other units, and checks its
+# health as a deploy does. No hooks, no checkout, and the hold and failed markers stay as they are. The caller holds
+# the lock.
+restart_project() {
+  set_project "$1"
+  if [[ ! -d $DIR/.git ]]; then refuse "There is no clone at $DIR."; fi
+  mkdir -p "$STATE"
+  trap on_exit EXIT
+  local head
+  head=$(git_p rev-parse HEAD)
+  begin_action restart "$head" "$head"
+  # The port and health path the running commit says.
+  read_site_conf "$head"
+  STEP=restart
+  say "Restarting $NAME.service at ${head:0:7}."
+  systemctl restart "$NAME.service"
+  STEP=health
+  say "Health check"
+  if healthy; then
+    say "Restarted; the health check passed."
+    return 0
+  fi
+  echo "$NAME: The health check failed after the restart. See: journalctl -u $NAME -n 50" >&2
+  exit 1
+}
+
 # 12. When a deploy stops: a failure before the restart puts the old commit back; a deploy of the branch records how it
-# went, so the timer doesn't try a failed commit again (and make another backup) every minute.
+# went, so the timer doesn't try a failed commit again (and make another backup) every minute. Then, however it went,
+# the history gets its line and the status folder is rewritten.
 on_exit() {
   local status=$?
   trap - EXIT
@@ -269,6 +358,7 @@ on_exit() {
       echo "$NAME: Automatic deploys skip ${RECORD:0:7} until the branch moves on; \`deploy $NAME\` tries it again." >&2
     fi
   fi
+  end_action "$status"
   exit "$status"
 }
 
@@ -525,6 +615,7 @@ server_manual() {
   case ${1:-} in
     '') ;;
     --check) server_step check; return ;;
+    --restart) echo "The server repo has no service to restart (admin.md A13)." >&2; exit 1 ;;
     *) echo "The server repo deploys master only. To go back, revert on master." >&2; exit 1 ;;
   esac
   take_lock
@@ -543,6 +634,11 @@ server_step() {
     if [[ $mode == auto ]]; then return 0; fi
     refuse "There is no server repo at $SERVER_DIR (host.md §5)."
   fi
+  if [[ $mode != check ]]; then
+    mkdir -p "$SERVER_STATE"
+    # From here, however the run ends, the exit trap rewrites the status folder.
+    trap server_on_exit EXIT
+  fi
   # --check fetches too, to compare with GitHub's master, and changes nothing on the server.
   git -C "$SERVER_DIR" fetch --quiet origin
   local latest previous
@@ -559,14 +655,15 @@ server_step() {
     rm -rf "$SERVER_COPY"
     return 0
   fi
-  mkdir -p "$SERVER_STATE"
+  begin_action deploy "$previous" "$latest"
   SERVER_FAILED=$latest
-  trap server_on_exit EXIT
 
+  STEP=test
   say "$SERVER_BRANCH at ${latest:0:7}; testing it before installing anything."
   if ! (cd "$SERVER_COPY" && node --test --test-reporter=dot); then
     refuse "The server repo's tests failed at ${latest:0:7}; keeping the engine and files that are installed."
   fi
+  STEP=files
   SERVER_PUT_BACK=$previous
   git -C "$SERVER_DIR" checkout --quiet --detach "$latest"
   say "   ${previous:0:7} -> ${latest:0:7} $(git -C "$SERVER_DIR" log -1 --format=%s)"
@@ -581,26 +678,56 @@ server_step() {
   finish_install
   SERVER_PUT_BACK=
   systemctl enable --now --quiet cbvps-deploy.timer
+  enable_admin "$previous" "$latest" || true
   rm -f "$SERVER_STATE/failed"
   say "Deployed ${latest:0:7}."
 }
 
 # When the server repo's deploy stops: a failure puts its files and its checkout back, and records the commit, so the
-# timer doesn't test it again every minute.
+# timer doesn't test it again every minute. Then, however it went, the history gets its line and the status folder
+# is rewritten.
 server_on_exit() {
   local status=$?
   trap - EXIT
   set +e
-  rm -rf "$SERVER_COPY"
+  if [[ -n $SERVER_COPY ]]; then rm -rf "$SERVER_COPY"; fi
   if [[ $status -ne 0 ]]; then
     restore_files
     if [[ -n $SERVER_PUT_BACK ]]; then
       git -C "$SERVER_DIR" checkout --quiet --detach "$SERVER_PUT_BACK" || true
       echo "$NAME: The repo is back on ${SERVER_PUT_BACK:0:7}, with the files that were installed." >&2
     fi
-    echo "$SERVER_FAILED" >"$SERVER_STATE/failed"
+    if [[ -n $SERVER_FAILED ]]; then echo "$SERVER_FAILED" >"$SERVER_STATE/failed"; fi
   fi
+  end_action "$status"
   exit "$status"
+}
+
+# admin.md A21: the admin page's units are enabled once `cbvps-setup` has made its account, and its service restarted
+# when this deploy changed its code or its unit. The deploy never depends on the admin page, so nothing here fails it
+# (the caller ignores the result too).
+#   $1 the commit that was checked out, $2 the one just installed
+enable_admin() {
+  local unit
+  for unit in cbvps-admin.service cbvps-admin-run.path; do
+    if [[ ! -f $ROOT/etc/systemd/system/$unit ]]; then return 0; fi
+  done
+  if ! getent passwd "$ADMIN_ACCOUNT" >/dev/null 2>&1; then
+    say "The admin page's units are installed but not enabled: run \`sudo cbvps-setup\` to make its account (admin.md A21)."
+    return 0
+  fi
+  if ! systemctl enable --now --quiet cbvps-admin.service cbvps-admin-run.path; then
+    echo "$NAME: Enabling the admin page's units failed; deploys carry on without it. See: systemctl status cbvps-admin" >&2
+    return 0
+  fi
+  local changed
+  changed=$(git -C "$SERVER_DIR" diff --name-only "$1" "$2" -- admin/ engine/cbvps-admin.service 2>/dev/null || true)
+  if [[ -n $changed ]]; then
+    say "   The admin page changed; restarting it."
+    if ! systemctl restart cbvps-admin.service; then
+      echo "$NAME: Restarting the admin page failed; deploys carry on without it. See: journalctl -u cbvps-admin" >&2
+    fi
+  fi
 }
 
 # Renders each file in engine/files into folder $2, laid out as on the server, with the double-brace values filled
@@ -645,11 +772,13 @@ show_differences() {
 
 # ---- Status ------------------------------------------------------------------------------------------------------
 
-# `deploy` with no name: each project's commit, and whether it is on hold or its newest commit failed.
+# `deploy` with no name: each project's commit, whether it is on hold or its newest commit failed, and its last
+# deploy, rollback or restart.
 list_status() {
   if [[ -d $SERVER_DIR/.git ]]; then
     printf '%-12s %s\n' "$SERVER_NAME" "$(git -C "$SERVER_DIR" log -1 --format='%h %s')"
     if [[ -f $SERVER_STATE/failed ]]; then printf '%-12s failed: %s\n' '' "$(cut -c1-7 "$SERVER_STATE/failed")"; fi
+    last_entry "$SERVER_NAME"
   fi
   local name
   for name in $(site_names); do
@@ -661,7 +790,213 @@ list_status() {
     printf '%-12s %s\n' "$name" "$(git_p log -1 --format='%h %s')"
     if [[ -f $STATE/hold ]]; then printf '%-12s on hold at %s: `deploy %s` releases it\n' '' "$(cut -c1-7 "$STATE/hold")" "$name"; fi
     if [[ -f $STATE/failed ]]; then printf '%-12s failed: %s\n' '' "$(cut -c1-7 "$STATE/failed")"; fi
+    last_entry "$name"
   done
+}
+
+# The last line of a project's history, as `last: deploy failed at test, 1a2b3c4 -> 5d6e7f8, by timer at <time> (12s)`.
+#   $1 the name
+last_entry() {
+  local file=$STATUS_ROOT/$1/history line time trigger action from to result step seconds
+  if [[ ! -s $file ]]; then return 0; fi
+  # Tabs become a character read doesn't treat as white space, so an empty field (step, on success) stays a field.
+  line=$(tail -n 1 "$file" | tr '\t' '\037')
+  IFS=$'\037' read -r time trigger action from to result step seconds <<<"$line"
+  printf '%-12s last: %s %s%s, %s -> %s, by %s at %s (%ss)\n' '' "$action" "$result" "${step:+ at $step}" \
+    "${from:0:7}" "${to:0:7}" "$trigger" "$time" "$seconds"
+}
+
+# Starts a deploy, rollback or restart of the project in NAME (or the server repo): from here the exit trap writes its
+# history line, and the running marker says it is under way (admin.md §3.1).
+#   $1 deploy, rollback or restart; $2 the commit it starts from; $3 the commit it deploys
+begin_action() {
+  ACTION=$1 FROM=$2 TO=$3 STEP=check
+  START_EPOCH=$(date +%s)
+  START_TIME=$(date -u -d "@$START_EPOCH" +%Y-%m-%dT%H:%M:%SZ)
+  put_status running "$ACTION"$'\t'"$TRIGGER"$'\t'"$START_TIME" ||
+    echo "$NAME: Writing the running marker in $STATUS_ROOT failed; deploying anyway." >&2
+}
+
+# Called by the exit traps, with set -e off: the history line when an action ran, then the status folder, then the
+# running marker goes, so the admin page never sees the action finished before its line is there.
+#   $1 the exit status
+end_action() {
+  if [[ -n $ACTION ]]; then
+    append_history "$1" || echo "$NAME: Writing the history in $STATUS_ROOT failed." >&2
+  fi
+  write_status || echo "$NAME: Writing the status folder in $STATUS_ROOT failed." >&2
+  if [[ -n $ACTION ]]; then rm -f "$STATUS_ROOT/$NAME/running"; fi
+}
+
+# One line in the history, oldest first, the last 20 kept (admin.md §3.2):
+# <start> <trigger> <action> <from> <to> <result> <step> <seconds>, tab-separated. The step is where a failure stopped.
+#   $1 the exit status
+append_history() {
+  local result=ok step= kept seconds=$(($(date +%s) - START_EPOCH))
+  if [[ $1 -ne 0 ]]; then result=failed step=$STEP; fi
+  kept=$(tail -n 19 "$STATUS_ROOT/$NAME/history" 2>/dev/null || true)
+  put_status history "${kept:+$kept$'\n'}$(printf '%s\t' "$START_TIME" "$TRIGGER" "$ACTION" "$FROM" "$TO" "$result" "$step")$seconds"
+}
+
+# Rewrites the status folder (admin.md §3.1) of the project in NAME, or of the server repo: snapshot, commits and
+# units. Read from the clone, as the project's account; nothing in it is run.
+write_status() {
+  local -a git
+  local state branch conf= units
+  if [[ $NAME == "$SERVER_NAME" ]]; then
+    git=(git -C "$SERVER_DIR") state=$SERVER_STATE branch=$SERVER_BRANCH
+    units=$(git -C "$SERVER_DIR" show HEAD:engine/files 2>/dev/null | server_units)
+  else
+    git=(git_p) state=$STATE
+    conf=$(git_p show HEAD:deploy/site.conf 2>/dev/null || true)
+    branch=$(conf_value "$conf" BRANCH)
+    branch=${branch:-master}
+    units=$(sed -n 's|^etc/systemd/system/\([^/]*\)$|\1|p' "$STATE/installed" 2>/dev/null || true)
+  fi
+
+  local head date subject waiting commits
+  read -r head date subject < <("${git[@]}" log -1 --format='%H %cI %s' HEAD 2>/dev/null | tr '\t\r' '  ')
+  if [[ ! $head =~ ^[0-9a-f]{40}$ ]]; then return 1; fi
+  waiting=$("${git[@]}" rev-list --count "HEAD..origin/$branch" 2>/dev/null || echo 0)
+  # <hash> <date> <subject>, with tabs in a subject made spaces, then the first two spaces made tabs.
+  commits=$("${git[@]}" log -20 --format='%H %cI %s' "origin/$branch" -- 2>/dev/null | tr '\t\r' '  ' |
+    sed -E 's/^([0-9a-f]{40}) ([^ ]+) /\1\t\2\t/' || true)
+
+  local -a snapshot=("NAME=$NAME" "COMMIT=$head" "COMMIT_DATE=$date" "SUBJECT=$subject" "BRANCH=$branch")
+  if [[ $NAME != "$SERVER_NAME" ]]; then
+    local port health
+    port=$(conf_value "$conf" PORT)
+    health=$(conf_value "$conf" HEALTH_PATH)
+    if [[ ! $port =~ ^[0-9]+$ ]]; then port=; fi
+    if [[ $health != /* ]]; then health=; fi
+    snapshot+=("PORT=$port" "HEALTH_PATH=$health" "WAITING=$waiting" "HOLD=$(marker "$state/hold")")
+  else
+    snapshot+=("WAITING=$waiting")
+  fi
+  snapshot+=("FAILED=$(marker "$state/failed")" "UPDATED=$(date -u +%Y-%m-%dT%H:%M:%SZ)")
+
+  put_status snapshot "$(printf '%s\n' "${snapshot[@]}")" &&
+    put_status commits "$commits" &&
+    put_status units "$units"
+}
+
+# The unit names engine/files installs, in its order: the basenames of its etc/systemd/system/ destinations.
+server_units() {
+  local source destination mode
+  while read -r source destination mode; do
+    if [[ -z $source || $source == \#* ]]; then continue; fi
+    if [[ $destination == etc/systemd/system/* ]]; then echo "${destination##*/}"; fi
+  done
+}
+
+# A marker file's commit, or nothing when there is no marker.
+marker() {
+  if [[ -f $1 ]]; then head -n 1 "$1" | tr -d '\r'; fi
+}
+
+# Writes one file of NAME's status folder, through a new file and a rename, so the admin page never reads half of one.
+# The folder is 755 and the files 644, owned by whoever runs the engine: root, on the server.
+#   $1 the file; $2 its lines, without the last newline
+put_status() {
+  local dir=$STATUS_ROOT/$NAME
+  if ! mkdir -p "$dir" || ! chmod 755 "$STATUS_ROOT" "$dir"; then return 1; fi
+  printf '%s' "$2${2:+$'\n'}" >"$dir/.$1.new" && chmod 644 "$dir/.$1.new" && mv -f "$dir/.$1.new" "$dir/$1"
+}
+
+# ---- Requests from the admin page --------------------------------------------------------------------------------
+
+# --requests (admin.md §3.3): runs each request the admin page left in /var/spool/cbvps-admin, one at a time, until none
+# is left. cbvps-admin-run.path starts it, as root, whenever a request appears. The folder is writable by the admin's
+# unprivileged account, so nothing in it is trusted: each entry is checked, then removed whatever it held (never
+# following a link), so a bad one can't start the handler again forever. Names starting with a dot are the admin's
+# files being written, and are left alone.
+handle_requests() {
+  if [[ $# -ne 0 ]]; then usage; fi
+  local entry found
+  while true; do
+    found=
+    for entry in "$SPOOL"/*; do
+      if [[ ! -e $entry && ! -L $entry ]]; then continue; fi
+      found=1
+      handle_request "$entry"
+      if ! rm -rf -- "$entry"; then
+        echo "Removing a request file in $SPOOL failed; stopping." >&2
+        return 1
+      fi
+    done
+    if [[ -z $found ]]; then return 0; fi
+  done
+}
+
+# Runs one request as its own run of the engine, as `deploy` by hand would, with the trigger admin. Prints the file's
+# name (only the characters a project's name may have) and, for a bad one, why it was dropped: never what it holds.
+#   $1 the entry
+handle_request() {
+  local name=${1##*/}
+  local shown=${name//[^a-z0-9-]/?}
+  if ! read_request "$1" "$name"; then
+    echo "Dropped the request file $shown: $WHY." >&2
+    return 0
+  fi
+  echo "$name: The admin page asked for \`deploy ${REQUEST[*]}\`."
+  bash "$SELF" "${REQUEST[@]}" </dev/null || echo "$name: The request failed; the history has the step." >&2
+}
+
+# Checks a request file and reads its one line (admin.md §3.3). On success sets REQUEST to the engine's arguments; on
+# failure sets WHY. Only the name, matched against the sites list, and a commit matched as 40 hex digits ever reach
+# the engine's command line.
+#   $1 the entry, $2 its name
+read_request() {
+  local entry=$1 name=$2 size content line
+  # Lengths in bytes.
+  local LC_ALL=C
+  REQUEST=() WHY=
+  if [[ ! $name =~ $NAME_PATTERN ]] || { [[ $name != "$SERVER_NAME" ]] && ! grep -qx -- "$name" <<<"$(site_names)"; }; then
+    WHY="not a project in ${SITES#"$ROOT"}"
+    return 1
+  fi
+  # -L and stat without -L look at the entry itself, never at what a link points to.
+  if [[ -L $entry || ! -f $entry ]]; then
+    WHY='not a regular file'
+    return 1
+  fi
+  if [[ $(stat -c %U -- "$entry" 2>/dev/null) != "$ADMIN_ACCOUNT" ]]; then
+    WHY="not owned by $ADMIN_ACCOUNT"
+    return 1
+  fi
+  # The longest request, "rollback <40 hex>" and a newline, is 50 bytes. The read is bounded and timed, so a file
+  # swapped for a pipe since the checks can't hang the handler, and the length must match, so no other byte (not even
+  # a NUL, which bash would drop) gets through.
+  size=$(stat -c %s -- "$entry" 2>/dev/null || echo 0)
+  if ((size > 50)); then
+    WHY='too long'
+    return 1
+  fi
+  { content=$(timeout 5 head -c 64 -- "$entry" && echo .); } 2>/dev/null
+  if [[ $content != *. ]] || ((${#content} != size + 1)); then
+    WHY="unreadable, or it changed while being read"
+    return 1
+  fi
+  line=${content%.}
+  line=${line%$'\n'}
+  if [[ $line == *$'\n'* ]]; then
+    WHY='more than one line'
+    return 1
+  fi
+  local rollback='^rollback ([0-9a-f]{40})$'
+  if [[ $name == "$SERVER_NAME" ]]; then
+    if [[ $line == deploy ]]; then REQUEST=("$SERVER_NAME"); fi
+  elif [[ $line == redeploy ]]; then
+    REQUEST=("$name")
+  elif [[ $line == restart ]]; then
+    REQUEST=("$name" --restart)
+  elif [[ $line =~ $rollback ]]; then
+    REQUEST=("$name" "${BASH_REMATCH[1]}")
+  fi
+  if [[ ${#REQUEST[@]} -eq 0 ]]; then
+    WHY="not a request the file named $name may hold"
+    return 1
+  fi
 }
 
 # One line, so bash has read the exit before running main: nothing after it is read from a replaced file.
