@@ -11,3 +11,8 @@ Type=oneshot
 ExecStart=/usr/local/lib/cbvps/deploy.sh --auto
 # A project's deploy takes a minute or two (packages, tests, health check); stop a run that hangs.
 TimeoutStartSec=30min
+# Only what matters in the journal (H6). systemd logs "Starting", "Finished" and "Deactivated" at info on every pass,
+# 4,000 lines a day; LogLevelMax drops them, and SyslogLevel puts everything the engine prints, which it does only
+# when it deploys or something is wrong, at notice, so it is kept. A failed run's systemd lines are notice or above.
+SyslogLevel=notice
+LogLevelMax=notice
