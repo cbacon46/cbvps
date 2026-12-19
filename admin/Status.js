@@ -185,6 +185,29 @@ export function parseHistory(text) {
 }
 
 /**
+ * Start times are to the second, so deploys in quick succession share one (a timer pass, then a rollback by hand).
+ * A link to an entry names its start and which of the entries with that start it is, counted from the oldest, which
+ * stays the same as new lines are added.
+ * @param {HistoryEntry[]} history newest first
+ * @param {number} index the entry's place in it
+ */
+export function entryNumber(history, index) {
+  const { start } = history[index];
+  return history.slice(index).filter((entry) => entry.start === start).length;
+}
+
+/**
+ * The entry a deploy-log link names (entryNumber), or undefined.
+ * @param {HistoryEntry[]} history newest first
+ * @param {string} start
+ * @param {number} number 1 for the oldest entry with that start
+ */
+export function findEntry(history, start, number) {
+  const same = history.filter((entry) => entry.start === start).reverse();
+  return same[number - 1];
+}
+
+/**
  * `<action>\t<trigger>\t<start>` (§3.1). A marker that is there but garbled still means "running".
  * @param {string} text
  * @returns {Running}

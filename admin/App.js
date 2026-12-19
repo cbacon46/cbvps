@@ -5,7 +5,7 @@
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { makePaths, SERVER_NAME } from './Paths.js';
-import { knownName, readProject, readSites, rollbackChoices } from './Status.js';
+import { findEntry, knownName, readProject, readSites, rollbackChoices } from './Status.js';
 import { deployLog, realHealthCheck, realHostNumbers, realRunner, serviceState, unitLog } from './System.js';
 import { requestContent, writeRequest } from './Requests.js';
 import {
@@ -169,7 +169,8 @@ export function createHandler(options = {}) {
   async function deployLogRoute(response, name, query) {
     const status = await readProject(paths, name);
     const at = query.get('at') ?? '';
-    const entry = status.history.find((item) => item.start === at);
+    const numberText = query.get('n') ?? '1';
+    const entry = /^[1-9]\d?$/.test(numberText) ? findEntry(status.history, at, Number(numberText)) : undefined;
     if (!entry) {
       return refuse(response, 404, 'No such deploy', `${name}'s history has no entry starting at that time.`, `/project/${name}`);
     }

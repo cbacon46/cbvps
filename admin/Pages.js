@@ -3,6 +3,7 @@
 // `html`, which escapes it (A15).
 import { html, SafeHtml } from './Html.js';
 import { SERVER_NAME } from './Paths.js';
+import { entryNumber } from './Status.js';
 
 /**
  * @typedef {import('./Status.js').ProjectStatus} ProjectStatus
@@ -106,8 +107,9 @@ const projectUrl = (name, rest = '') => `/project/${name}${rest}`;
 const logsUrl = (name, unit, lines = LOG_SIZES[0]) =>
   projectUrl(name, `/logs?unit=${encodeURIComponent(unit)}&lines=${lines}`);
 
-/** @param {string} name @param {HistoryEntry} entry */
-const deployLogUrl = (name, entry) => projectUrl(name, `/deploy-log?at=${encodeURIComponent(entry.start)}`);
+/** @param {string} name @param {HistoryEntry} entry @param {number} number which entry with that start (entryNumber) */
+const deployLogUrl = (name, entry, number) =>
+  projectUrl(name, `/deploy-log?at=${encodeURIComponent(entry.start)}&n=${number}`);
 
 /** The unit whose log a project's page shows first (the contract: the main service, or the deploy for cbvps). */
 export function defaultUnit(/** @type {string} */ name) {
@@ -382,7 +384,7 @@ function historyTable(project, now) {
   if (project.history.length === 0) return html`<p class="muted">No history yet.</p>`;
   return html`<div class="scroll"><table class="history">
         <thead><tr><th>Started</th><th>By</th><th>Action</th><th>Commits</th><th>Result</th><th>Took</th><th>Log</th></tr></thead>
-        <tbody>${project.history.map((entry) => html`
+        <tbody>${project.history.map((entry, index) => html`
           <tr>
             <td>${when(entry.start, now)}</td>
             <td>${entry.trigger}</td>
@@ -392,7 +394,7 @@ function historyTable(project, now) {
             <td>${formatDuration(entry.seconds)}</td>
             <td>${entry.trigger === 'hand'
               ? html`<span class="muted">by hand: printed to its terminal, not the journal</span>`
-              : html`<a href="${deployLogUrl(project.name, entry)}">Deploy log</a>`}</td>
+              : html`<a href="${deployLogUrl(project.name, entry, entryNumber(project.history, index))}">Deploy log</a>`}</td>
           </tr>`)}
         </tbody>
       </table></div>`;

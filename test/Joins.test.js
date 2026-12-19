@@ -101,12 +101,15 @@ test('the snapshot and history the engine writes render in the admin', { skip: L
   assert.doesNotMatch(page.body, /<b>hello<\/b>/);
   assert.match(page.body, new RegExp(second.slice(0, 7)), 'the commits from the branch, for a rollback');
   assert.match(page.body, /by hand: printed to its terminal/, 'the hand entry has no log link');
-  const timerEntry = history[0];
-  assert.ok(page.body.includes(`deploy-log?at=${encodeURIComponent(timerEntry.start)}`), 'the timer entry links its log');
-
-  const log = await send(port, `/project/alpha/deploy-log?at=${encodeURIComponent(timerEntry.start)}`);
-  assert.equal(log.status, 200, log.body);
-  assert.match(log.body, /a log line/);
+  // The three ran within a second or two, so they may share a start time: each link must still find its own entry.
+  const links = [...page.body.matchAll(/href="(\/project\/alpha\/deploy-log\?[^"]*)"/g)].map((match) => match[1].replaceAll('&amp;', '&'));
+  assert.equal(links.length, 2, 'the two timer entries link their logs; the hand entry has none');
+  const [failedLog, okLog] = await Promise.all(links.map((link) => send(port, link)));
+  assert.equal(failedLog.status, 200, failedLog.body);
+  assert.match(failedLog.body, /<h1>deploy <span class="bad">failed at test<\/span><\/h1>/);
+  assert.match(failedLog.body, /a log line/);
+  assert.match(okLog.body, /<h1>deploy <span class="ok">ok<\/span><\/h1>/);
+  assert.match(okLog.body, /a log line/);
 
   const serverPage = await send(port, '/project/cbvps');
   assert.equal(serverPage.status, 200, serverPage.body);
