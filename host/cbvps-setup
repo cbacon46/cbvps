@@ -10,7 +10,7 @@ set -euo pipefail
 
 REPO=/srv/cbvps
 # The Node LTS line (H5). Raising it is a deliberate change: every project's engines.node must allow it.
-NODE_MAJOR=24
+NODE_MAJOR=26
 
 main() {
   if [[ $EUID -ne 0 ]]; then
