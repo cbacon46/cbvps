@@ -30,14 +30,14 @@ Each project documents its own app and its `deploy/` folder in its own repo (dnd
 host/       cbvps-setup, host.conf (what is specific to this server), Caddyfile, journald.conf, cbvps.caddy
 engine/     deploy.sh (the engine), files (what the deploy installs), cbvps-deploy units, deploy, add-site
 public/     the landing page: Index.html, Favicon.svg, css/
-scripts/    Preview.js; one-off/ holds scripts for the switch from dndsheets' own deploy, to delete after it
+scripts/    Preview.js
 test/       Host.test.js and Site.test.js (static), Engine.test.js and AddSite.test.js (behaviour), support/FakeServer.js
 docs/       host.md, plan.md
 ```
 
 ## Code Standards
 - **Modules:** ES modules (`"type": "module"`), Node built-ins only
-- **Shell:** bash with `set -euo pipefail`. Scripts the deploy installs and may replace while they run (`engine/deploy.sh`, `add-site`, `cbvps-setup`) keep everything in functions with `main "$@"` on the last line; one-line wrappers (`engine/deploy`) and the one-off scripts needn't. `set -e` doesn't apply inside a function called from `if`, `||` or `&&`, so a step that must stop the deploy is called on its own line or checked by hand, and the exit trap puts things back
+- **Shell:** bash with `set -euo pipefail`. Scripts the deploy installs and may replace while they run (`engine/deploy.sh`, `add-site`, `cbvps-setup`) keep everything in functions with `main "$@"` on the last line; one-line wrappers (`engine/deploy`) needn't. `set -e` doesn't apply inside a function called from `if`, `||` or `&&`, so a step that must stop the deploy is called on its own line or checked by hand, and the exit trap puts things back
 - **Style:** 2-space indent (tabs in `*.caddy` and the Caddyfile, as `caddy fmt` writes them), single quotes, semicolons, LF line endings (enforced by `.editorconfig` and `.gitattributes`). No formatter
 - **Types:** `// @ts-check` at the top of JS files; JSDoc types on functions
 

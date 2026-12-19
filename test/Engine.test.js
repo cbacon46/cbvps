@@ -305,7 +305,6 @@ test('when the server repo\'s Caddy file fails caddy validate, every server file
 test('`deploy cbvps --check` prints how each server file would change, and changes nothing', { skip: LINUX_ONLY }, () => {
   const first = server.addServerRepo();
   server.write('etc/caddy/Caddyfile', 'import /etc/caddy/sites/*.caddy\n');
-  server.write('etc/systemd/system/dndsheets-deploy.timer', '[Timer]\n');
   server.commit('cbvps', { 'README.md': 'v2\n' });
 
   const run = server.deploy('cbvps', '--check');
@@ -313,37 +312,24 @@ test('`deploy cbvps --check` prints how each server file would change, and chang
   assert.match(run.stdout, /^--- \/etc\/caddy\/Caddyfile \(on the server\)$/m);
   assert.match(run.stdout, /^\+\(common\) \{$/m);
   assert.match(run.stdout, /^\+\+\+ \/usr\/local\/lib\/cbvps\/deploy\.sh \(master\)$/m, 'a file not there yet');
-  assert.match(run.stdout, /One-off: would remove dndsheets-deploy\.timer/);
   assert.equal(server.read('etc/caddy/Caddyfile'), 'import /etc/caddy/sites/*.caddy\n');
   assert.ok(!server.exists('usr/local/lib/cbvps/deploy.sh'));
-  assert.ok(server.exists('etc/systemd/system/dndsheets-deploy.timer'));
   assert.equal(server.head('cbvps'), first);
   assert.deepEqual(run.log, [], 'no systemctl, no caddy');
 });
 
-test('the first deploy of the server repo retires dndsheets\' own timer and lists dndsheets (one-off)', { skip: LINUX_ONLY }, () => {
+test('`deploy cbvps` deploys the server repo, then the projects as the timer would', { skip: LINUX_ONLY }, () => {
   server.addServerRepo();
-  server.addProject('dndsheets', { port: 3001 });
-  server.write('etc/cbvps/sites', '');
-  server.write('etc/systemd/system/dndsheets-deploy.timer', '[Timer]\n');
-  server.write('etc/systemd/system/dndsheets-deploy.service', '[Service]\n');
-  server.write('etc/systemd/journald.conf.d/dndsheets.conf', '[Journal]\n');
-  server.write('usr/local/bin/deploy', '#!/bin/sh\nexec sudo /srv/dndsheets/deploy.sh "$@"\n');
-  const latest = server.commit('dndsheets', { 'README.md': 'v2\n' });
+  server.addProject('alpha');
+  const serverLatest = server.commit('cbvps', { 'README.md': 'v2\n' });
+  const alpha = server.commit('alpha', { 'README.md': 'v2\n' });
 
   const run = server.deploy('cbvps');
   assert.equal(run.status, 0, run.output);
-  assert.ok(!server.exists('etc/systemd/system/dndsheets-deploy.timer'));
-  assert.ok(!server.exists('etc/systemd/system/dndsheets-deploy.service'));
-  assert.ok(!server.exists('etc/systemd/journald.conf.d/dndsheets.conf'));
-  assert.ok(run.log.includes('systemctl disable --now --quiet dndsheets-deploy.timer'));
-  assert.match(server.read('usr/local/bin/deploy'), /\/usr\/local\/lib\/cbvps\/deploy\.sh/);
-  assert.equal(server.read('etc/cbvps/sites'), 'dndsheets\n');
-  assert.equal(server.head('dndsheets'), latest, 'then a first pass deploys dndsheets through the engine');
-
-  const again = server.deploy('cbvps');
-  assert.equal(again.status, 0, again.output);
-  assert.equal(server.read('etc/cbvps/sites'), 'dndsheets\n', 'once');
+  assert.equal(server.head('cbvps'), serverLatest);
+  assert.ok(server.exists('usr/local/lib/cbvps/deploy.sh'));
+  assert.equal(server.head('alpha'), alpha);
+  assert.ok(run.stdout.indexOf('alpha: master moved') > run.stdout.indexOf('cbvps: Deployed'), 'the server repo first');
 });
 
 test('hooks get the env file as systemd reads it: spaces and quotes kept, nothing in it run', { skip: LINUX_ONLY }, () => {
