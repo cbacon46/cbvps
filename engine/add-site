@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # add-site (host.md H19): adds a project to the server. The server repo's deploy installs this as
 # /usr/local/bin/add-site. The project's repo must already have a deploy/ folder (host.md §3).
-#   sudo add-site <name> <port> <git-ssh-url>
+#   sudo add-site <name> <port> <git-ssh-url> [branch]
 # Checks the name and port are free, makes the account, folders and env file, makes a read-only deploy key and waits
-# while you add it on GitHub, clones, adds the project to /etc/cbvps/sites, deploys it, and prints the DNS record.
+# while you add it on GitHub, clones (the given branch, or the repo's default), adds the project to /etc/cbvps/sites,
+# deploys it, and prints the DNS record.
 # CBVPS_ROOT puts every absolute path under another folder, for the tests (test/support/FakeServer.js).
 set -euo pipefail
 
@@ -14,14 +15,14 @@ HOST_CONF=$ROOT/srv/cbvps/host/host.conf
 
 main() {
   if [[ -z $ROOT && $EUID -ne 0 ]]; then exec sudo "$0" "$@"; fi
-  if [[ $# -ne 3 ]]; then
-    echo "Usage: add-site <name> <port> <git-ssh-url>   e.g. add-site dndsheets 3001 git@github.com:owner/repo.git" >&2
+  if [[ $# -lt 3 || $# -gt 4 ]]; then
+    echo "Usage: add-site <name> <port> <git-ssh-url> [branch]   e.g. add-site dndsheets 3001 git@github.com:owner/repo.git" >&2
     exit 1
   fi
-  local name=$1 port=$2 url=$3
+  local name=$1 port=$2 url=$3 branch=${4:-}
 
   # 1. The name and port are free
-  check_arguments "$name" "$port" "$url"
+  check_arguments "$name" "$port" "$url" "$branch"
   check_free "$name" "$port"
   local git_host
   git_host=$(host_of "$url")
@@ -54,16 +55,24 @@ main() {
   echo
   read -r -p "   Press Enter once it is added. " _
 
-  # 5. Clone, check its deploy/site.conf, and list it
+  # 5. Clone (the branch asked for, or the default), check its deploy/site.conf, and list it. The engine then follows
+  # the BRANCH that site.conf names in the commit checked out here.
   echo "3. Clone"
-  setpriv --reuid="$name" --regid="$name" --init-groups --reset-env -- git clone --quiet \
+  local clone_args=() where='its default branch'
+  if [[ -n $branch ]]; then
+    clone_args=(--branch "$branch")
+    where=$branch
+  fi
+  setpriv --reuid="$name" --regid="$name" --init-groups --reset-env -- git clone --quiet "${clone_args[@]}" \
     -c core.sshCommand="ssh -i /etc/$name/deploy_key -o UserKnownHostsFile=/etc/$name/known_hosts -o IdentitiesOnly=yes" \
     "$url" "$ROOT/srv/$name"
   local conf=$ROOT/srv/$name/deploy/site.conf
   if [[ ! -f $conf ]]; then
-    echo "The repo has no deploy/site.conf on its default branch (host.md §3). Add it, then: deploy $name" >&2
+    echo "The repo has no deploy/site.conf on $where (host.md §3). Add it, then: deploy $name" >&2
   elif ! grep -qx "NAME=$name" "$conf" || ! grep -qx "PORT=$port" "$conf"; then
     echo "deploy/site.conf doesn't say NAME=$name and PORT=$port. Fix it, then: deploy $name" >&2
+  elif [[ -n $branch ]] && ! grep -qx "BRANCH=$branch" "$conf"; then
+    echo "deploy/site.conf on $branch doesn't say BRANCH=$branch, so deploys will follow another branch. Fix it, then: deploy $name" >&2
   fi
   mkdir -p "$(dirname "$SITES")"
   echo "$name" >>"$SITES"
@@ -88,7 +97,7 @@ main() {
 }
 
 check_arguments() {
-  local name=$1 port=$2 url=$3
+  local name=$1 port=$2 url=$3 branch=$4
   if [[ ! $name =~ ^[a-z][a-z0-9-]*$ || $name == cbvps ]]; then
     refuse "\"$name\" can't be a project name: lowercase letters, digits and dashes, starting with a letter, and not cbvps."
   fi
@@ -96,6 +105,9 @@ check_arguments() {
     refuse "\"$port\" can't be a port: a number from 1024 to 65535."
   fi
   host_of "$url" >/dev/null
+  if [[ -n $branch ]] && { [[ $branch == -* ]] || ! git check-ref-format --branch "$branch" >/dev/null 2>&1; }; then
+    refuse "\"$branch\" can't be a branch name."
+  fi
 }
 
 # The host in a git SSH address: git@github.com:owner/repo.git or ssh://git@github.com/owner/repo.git.
