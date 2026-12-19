@@ -1,7 +1,7 @@
 // @ts-check
 // A throwaway server for the engine's behaviour tests (host.md H16–H19): a root folder standing in for /, git repos
-// standing in for GitHub, and stand-ins on PATH for systemctl, caddy, curl, setpriv, sudo, flock and the commands
-// add-site uses to make accounts. Every absolute path the engine and add-site use sits under CBVPS_ROOT, so nothing outside the
+// standing in for GitHub, and stand-ins on PATH for systemctl, caddy, curl, setpriv, sudo, flock, getent and the
+// commands add-site uses to make accounts. Every absolute path the engine and add-site use sits under CBVPS_ROOT, so nothing outside the
 // folder is touched, even when the tests run as root on the VPS during the server repo's deploy.
 import { spawnSync } from 'node:child_process';
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -43,6 +43,9 @@ exec "$@"`,
   flock: `echo "flock $*" >>"$CBVPS_TEST_LOG"
 if [ -e "$CBVPS_TEST_STATE/lock-busy" ] && [ "$1" = -n ]; then exit 1; fi`,
   sleep: ':',
+  // Knows only the accounts a test made with addAccount().
+  getent: `echo "getent $*" >>"$CBVPS_TEST_LOG"
+if [ "$1" = passwd ] && [ -e "$CBVPS_TEST_STATE/account-$2" ]; then echo "$2:x:999:999::/nonexistent:/usr/sbin/nologin"; else exit 2; fi`,
   useradd: `echo "useradd $*" >>"$CBVPS_TEST_LOG"`,
   'ssh-keygen': `echo "ssh-keygen $*" >>"$CBVPS_TEST_LOG"`,
 };
@@ -103,6 +106,45 @@ export class FakeServer {
     writeFileSync(join(this.state, 'lock-busy'), '');
   }
 
+  /** Makes an account exist, as far as getent can tell. @param {string} name */
+  addAccount(name) {
+    writeFileSync(join(this.state, `account-${name}`), '');
+  }
+
+  /** The user the tests run as, named as `stat -c %U` names a file's owner. */
+  get user() {
+    const file = this.logFile.replaceAll('\\', '/');
+    const result = spawnSync('bash', ['-c', 'stat -c %U -- "$1"', 'user', file], { encoding: 'utf8' });
+    return result.stdout.trim();
+  }
+
+  /**
+   * Leaves a request from the admin page in its spool folder (admin.md §3.3).
+   * @param {string} name @param {string} content
+   */
+  request(name, content) {
+    this.write(`var/spool/cbvps-admin/${name}`, content);
+  }
+
+  /** A status folder's snapshot (admin.md §3.1) as an object. @param {string} name @returns {Record<string, string>} */
+  snapshot(name) {
+    const lines = this.read(`var/lib/cbvps/status/${name}/snapshot`).split('\n').filter(Boolean);
+    return Object.fromEntries(lines.map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]));
+  }
+
+  /**
+   * A project's history (admin.md §3.2), oldest first, each line as its fields.
+   * @param {string} name
+   * @returns {{ start: string, trigger: string, action: string, from: string, to: string, result: string, step: string, seconds: string }[]}
+   */
+  history(name) {
+    if (!this.exists(`var/lib/cbvps/status/${name}/history`)) return [];
+    return this.read(`var/lib/cbvps/status/${name}/history`).split('\n').filter(Boolean).map((line) => {
+      const [start, trigger, action, from, to, result, step, seconds] = line.split('\t');
+      return { start, trigger, action, from, to, result, step, seconds };
+    });
+  }
+
   get env() {
     const env = { ...process.env };
     // Under `node --test`, a nested `node --test` (a project's or the server repo's tests) would report to this run.
@@ -124,13 +166,13 @@ export class FakeServer {
 
   /**
    * Runs a script with bash and returns its output, plus the stand-ins' log lines from this run only.
-   * @param {string} script @param {string[]} args @param {{ input?: string }} [options]
+   * @param {string} script @param {string[]} args @param {{ input?: string, env?: Record<string, string> }} [options]
    * @returns {Run}
    */
   runScript(script, args, options = {}) {
     writeFileSync(this.logFile, '');
     const result = spawnSync('bash', [script, ...args], {
-      env: this.env,
+      env: { ...this.env, ...options.env },
       encoding: 'utf8',
       input: options.input ?? '',
       timeout: 120_000,
@@ -147,6 +189,14 @@ export class FakeServer {
   /** Runs the engine: deploy.sh with these arguments. @param {string[]} args */
   deploy(...args) {
     return this.runScript(ENGINE, args);
+  }
+
+  /**
+   * Runs the engine with more environment, e.g. CBVPS_TEST_ADMIN_ACCOUNT for the request handler.
+   * @param {Record<string, string>} env @param {string[]} args
+   */
+  deployWith(env, ...args) {
+    return this.runScript(ENGINE, args, { env });
   }
 
   /** @param {string} cwd @param {string[]} args */
@@ -191,6 +241,25 @@ export class FakeServer {
     this.git(work, 'push', '-q', 'origin', 'master');
     this.git(this.base, 'clone', '-q', join(this.base, 'origins', 'cbvps.git'), this.at('srv/cbvps'));
     return this.head('cbvps');
+  }
+
+  /**
+   * Gives the server repo the admin page's three units and their engine/files lines (admin.md A21), as stand-ins for
+   * any this repo doesn't have yet, in a new commit, so the timer deploys it. Returns the commit.
+   */
+  addAdminUnits() {
+    const work = join(this.base, 'work', 'cbvps');
+    let manifest = readFileSync(join(work, 'engine', 'files'), 'utf8');
+    /** @type {Record<string, string>} */
+    const files = {};
+    for (const unit of ['cbvps-admin.service', 'cbvps-admin-run.path', 'cbvps-admin-run.service']) {
+      if (!existsSync(join(work, 'engine', unit))) files[`engine/${unit}`] = `[Unit]\nDescription=Stand-in for ${unit}\n`;
+      if (!manifest.includes(`engine/${unit} `)) manifest += `engine/${unit} etc/systemd/system/${unit} 644\n`;
+    }
+    files['engine/files'] = manifest;
+    // Once this repo has the real units, addServerRepo copied them already; the commit still moves master.
+    files['docs/admin.md'] = '# The admin page\n';
+    return this.commit('cbvps', files, 'Add the admin page\'s units');
   }
 
   /**

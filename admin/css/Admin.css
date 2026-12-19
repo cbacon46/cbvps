@@ -1,0 +1,111 @@
+/* The admin page (admin.md A14, §2): the landing page's look (plan.md C10), light or dark with the system setting,
+   system fonts only. A wider column, for tables and logs. */
+:root {
+  color-scheme: light dark;
+  --bg: #f5f4f0;
+  --card: #ffffff;
+  --ink: #1c1c1e;
+  --ink-soft: #64646b;
+  --line: #e2e0d9;
+  --accent: #2f7f78;
+  --ok: #2c7a3f;
+  --warn: #9a6400;
+  --bad: #b3261e;
+  --busy: #3559b5;
+  --shadow: rgb(20 20 30 / 0.07);
+  --radius: 14px;
+  --mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  line-height: 1.5;
+  -webkit-text-size-adjust: 100%;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #131315;
+    --card: #1c1c1f;
+    --ink: #ececef;
+    --ink-soft: #a3a3ab;
+    --line: #2d2d32;
+    --accent: #6cc3b9;
+    --ok: #6fcf8a;
+    --warn: #e6b450;
+    --bad: #ff8a80;
+    --busy: #8fb0ff;
+    --shadow: rgb(0 0 0 / 0.35);
+  }
+}
+
+* { box-sizing: border-box; }
+html { background: var(--bg); color: var(--ink); }
+body { margin: 0; min-height: 100vh; display: flex; justify-content: center; }
+
+.page { width: 100%; max-width: 64rem; padding: 2rem 1.25rem 3rem; display: grid; gap: 1rem; align-content: start; }
+
+a { color: var(--accent); }
+a:focus-visible, .button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+code, pre { font-family: var(--mono); font-size: 0.88em; }
+h1 { margin: 0; font-size: 1.6rem; font-weight: 700; letter-spacing: -0.02em; line-height: 1.2; }
+h2 { margin: 0 0 0.6rem; font-size: 1.1rem; font-weight: 650; }
+h2 a { color: inherit; text-decoration: none; }
+h2 a:hover { color: var(--accent); }
+h3 { margin: 1rem 0 0.4rem; font-size: 0.95rem; font-weight: 650; }
+p { margin: 0.4rem 0; }
+
+.crumbs { color: var(--ink-soft); font-size: 0.95rem; }
+.crumbs a { color: inherit; }
+.crumbs .sep { margin: 0 0.2rem; }
+.title { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; }
+
+.card {
+  padding: 1.1rem 1.25rem 1.15rem;
+  background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+  box-shadow: 0 2px 10px var(--shadow);
+}
+.card-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0.5rem; }
+.card-head h2 { margin: 0; }
+
+.facts { display: grid; grid-template-columns: max-content 1fr; gap: 0.25rem 1rem; margin: 0.5rem 0; }
+.facts dt { color: var(--ink-soft); }
+.facts dd { margin: 0; overflow-wrap: anywhere; }
+
+.badges { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.badge {
+  display: inline-block; padding: 0.05rem 0.6rem; border-radius: 999px; border: 1px solid currentColor;
+  font-size: 0.82rem; font-weight: 600; white-space: nowrap;
+}
+.badge-ok { color: var(--ok); }
+.badge-bad { color: var(--bad); }
+.badge-warn { color: var(--warn); }
+.badge-busy { color: var(--busy); }
+.badge-muted { color: var(--ink-soft); }
+
+.ok { color: var(--ok); }
+.bad { color: var(--bad); }
+.warn { color: var(--warn); }
+.muted { color: var(--ink-soft); }
+.busy { color: var(--busy); }
+
+.last, .links { margin-top: 0.5rem; }
+
+.buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; margin-top: 0.75rem; }
+.button {
+  display: inline-block; padding: 0.45rem 1rem; border: 1px solid var(--accent); border-radius: 999px;
+  background: var(--accent); color: var(--card); font: inherit; font-weight: 600; text-decoration: none; cursor: pointer;
+}
+.button:hover { filter: brightness(1.1); }
+
+.scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 0.92rem; }
+th, td { padding: 0.35rem 0.6rem 0.35rem 0; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); }
+th { color: var(--ink-soft); font-weight: 600; }
+tbody tr:last-child td { border-bottom: none; }
+
+.commits, .units { margin: 0; padding-left: 1.1rem; display: grid; gap: 0.3rem; }
+.choices strong { font-weight: 700; }
+
+.log {
+  margin: 0; padding: 1rem; overflow-x: auto;
+  background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+  font-size: 0.82rem; line-height: 1.45; white-space: pre;
+}

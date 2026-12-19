@@ -1,0 +1,13 @@
+# Watches for the admin page's requests (docs/admin.md A5, §3.3): a file in /var/spool/cbvps-admin named for a
+# project, or cbvps, starts cbvps-admin-run.service. A name starting with a dot is the admin still writing one, and
+# starts nothing. The server repo's deploy installs this in /etc/systemd/system and, once cbvps-setup has made the
+# cbvps-admin account, turns it on (A21).
+[Unit]
+Description=Watch for the admin page's requests
+
+[Path]
+PathExistsGlob=/var/spool/cbvps-admin/[a-z]*
+Unit=cbvps-admin-run.service
+
+[Install]
+WantedBy=paths.target

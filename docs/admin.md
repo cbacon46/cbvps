@@ -1,11 +1,11 @@
 # The Admin Page: Design and Build Plan
 
-**Status:** v0.1 (designed, nothing built; §5 is the build order) · **Updated:** 2026-12-19
-**Related:** [host.md](host.md) (the server and the engine, H1–H20) · [plan.md](plan.md) (the landing page, C1–C10)
+**Status:** v1.0 (built: all four of §5's pieces in one pull request; §3 now records the details the build settled) · **Updated:** 2026-12-19
+**Related:** [host.md](host.md) (the server and the engine, H1–H21) · [plan.md](plan.md) (the landing page, C1–C10)
 
 One private page for the whole server: what is deployed, how each deploy went, whether each project is up, its logs, and buttons to redeploy, restart or roll back. It is reached through an SSH tunnel only and is never on the internet.
 
-**For whoever builds this:** this document is the whole brief. Read `CLAUDE.md`, [host.md](host.md) and `engine/deploy.sh` first; then build §5's pieces in order, one branch and one pull request each. Every decision below was agreed with the owner. If the work needs one changed, stop and ask (CLAUDE.md). Where this document says "suggested", the detail is yours to change; everything else is fixed.
+**For whoever changes this:** read `CLAUDE.md`, [host.md](host.md) and `engine/deploy.sh` first. §5 is kept as the plan it was built from. Every decision below was agreed with the owner. If the work needs one changed, stop and ask (CLAUDE.md). Where this document says "suggested", the detail is yours to change; everything else is fixed.
 
 ## 1. Decisions
 | # | Decision |
@@ -30,7 +30,7 @@ One private page for the whole server: what is deployed, how each deploy went, w
 | A18 | **Logs:** for each project, every unit the engine installed for it (the main service by default), as the last 100, 500 or 2000 lines with a refresh; no live tail, no search, no Caddy logs (access logs are off, H7). Each history entry links to the deploy journal for the time it ran (§3.4). The journal keeps 30 days (H6) |
 | A19 | **No alerts:** the page shows a failure when it is opened; nothing emails or pings. A later alert would read the history |
 | A20 | **Layout and tests:** `admin/` in this repo (`Server.js` and its modules, `css/Admin.css`); units and config in `engine/` or `host/`, installed through `engine/files` (H12). `test/Admin.test.js` with `node:test`. `npm run preview:admin` serves it locally with made-up projects. The server takes a socket path or a port, since Windows has no Unix sockets: the tests and the preview use a port on `127.0.0.1` |
-| A21 | **The admin can't break deploys:** the engine never depends on it. Until `cbvps-setup` has made the `cbvps-admin` account, the server repo's deploy installs the unit files but skips enabling them, with one line saying to run `sudo cbvps-setup`. Once the account exists, the deploy enables the units and restarts `cbvps-admin.service` when the commit changed anything under `admin/` or its unit |
+| A21 | **The admin can't break deploys:** the engine never depends on it. Until `cbvps-setup` has made the `cbvps-admin` account, the server repo's deploy installs the unit files but skips enabling them, with one line saying to run `sudo cbvps-setup`. Once the account exists, the deploy enables the units and restarts `cbvps-admin.service` when the commit changed anything under `admin/` or its unit. `cbvps-setup` also turns the units on once it has made the account, so the page works without waiting for the server repo's next commit |
 
 ## 2. What the Page Shows
 Suggested routes; the content of each is fixed by §1.
@@ -45,7 +45,7 @@ Suggested routes; the content of each is fixed by §1.
 | `POST /project/<name>/action` | Writes the request (§3.3), then redirects to the project's page |
 | `GET /css/Admin.css` | The stylesheet. Same look as the landing page (C10): system fonts, light or dark with the system setting |
 
-`<name>` is checked against `NAME_PATTERN` (`^[a-z][a-z0-9-]*$`) and the list of status folders before it touches a path or a command. `cbvps` uses the same routes with its smaller set of actions.
+`<name>` is checked against `NAME_PATTERN` (`^[a-z][a-z0-9-]*$`) and must be `cbvps` or in `/etc/cbvps/sites`, the list the request handler checks too, before it touches a path or a command. A listed project with no status folder yet shows as such; a status folder left by a retired project isn't reachable. `cbvps` uses the same routes with its smaller set of actions.
 
 ## 3. Formats
 All are text, one fact per line, read as text and never run, like `site.conf`. Every path goes through `CBVPS_ROOT` in the engine and in the admin, so the tests can't touch the real server.
@@ -71,7 +71,9 @@ The server repo's snapshot has no `PORT`, `HEALTH_PATH` or `HOLD`.
 
 **`commits`:** the last 20 commits of `origin/BRANCH`, newest first: `<40 hex><TAB><ISO date><TAB><subject>`.
 
-**`units`:** the unit names from the project's `installed` list (`dndsheets.service`, `dndsheets-backup.timer`, …), one per line.
+**`units`:** the unit names from the project's `installed` list (`dndsheets.service`, `dndsheets-backup.timer`, …), one per line. For `cbvps`: the units in `engine/files`, `cbvps-deploy.service` first, which is its default log.
+
+Times the engine writes (`UPDATED`, `running`, the history) are UTC, `2026-12-19T10:00:00Z`; commit dates are git's `%cI`. Tabs and carriage returns in a subject are written as spaces. A `running` marker left by a killed run or a reboot is removed by the next run that takes the deploy lock.
 
 **`running`:** exists only while the engine is working on the project: `<action><TAB><trigger><TAB><ISO start time>`. Written when a deploy, rollback or restart actually starts (after the timer's "nothing to do" checks), removed by the exit trap.
 
@@ -80,7 +82,7 @@ The server repo's snapshot has no `PORT`, `HEALTH_PATH` or `HOLD`.
 ```
 <ISO start time, UTC>  <trigger>  <action>  <from>  <to>  <result>  <step>  <seconds>
 ```
-- **trigger:** `timer`, `hand` (`deploy` in a terminal) or `admin` (a request file). Suggested: the timer's unit and the request handler set `CBVPS_TRIGGER`; anything else is `hand`
+- **trigger:** `timer`, `hand` (`deploy` in a terminal) or `admin` (a request file). The engine decides it, not the units: `--auto` is `timer`, `--requests` is `admin`, anything else `hand`; it passes it to the processes it starts in `CBVPS_TRIGGER`
 - **action:** `deploy`, `rollback` or `restart`
 - **from, to:** full commit hashes; the same for a restart
 - **result:** `ok` or `failed`
@@ -90,18 +92,20 @@ The server repo's snapshot has no `PORT`, `HEALTH_PATH` or `HOLD`.
 The history lives here, not in `/var/lib/<name>/deploy/` beside `hold` and `failed`, so the admin reads one root-owned folder and no project folder's permissions change.
 
 ### 3.3 Request files
-`/var/spool/cbvps-admin/<name>`: the folder is owned by `cbvps-admin`, mode `700`. The file is named for the project (or `cbvps`), which is what makes it one request per project (A12): the admin creates it exclusively and treats "already exists" as "already queued". One line:
+`/var/spool/cbvps-admin/<name>`: the folder is owned by `cbvps-admin`, mode `700`, and `cbvps-setup` makes it. The file is named for the project (or `cbvps`), which is what makes it one request per project (A12): the admin creates it exclusively and treats "already exists" as "already queued". It writes the line to `.<name>.<random>` first, then links that to `<name>` (`EEXIST` is "already queued") and removes the temporary name, so a request appears whole and at once. Names starting with a dot start nothing (`cbvps-admin-run.path` watches `/var/spool/cbvps-admin/[a-z]*`) and the handler leaves them alone. One line, ending in a newline, and nothing else:
 ```
 redeploy
 restart
 rollback <40 hex>
 deploy                     only in the file named cbvps
 ```
-The handler is a new engine mode (suggested: `deploy.sh --requests`), started as root by `cbvps-admin-run.service`. The folder is writable by an unprivileged account, so the handler trusts nothing in it. For each entry it:
+The handler is a new engine mode, `deploy.sh --requests` (host.md H21), started as root by `cbvps-admin-run.service`. The folder is writable by an unprivileged account, so the handler trusts nothing in it. For each entry it:
 1. Skips anything that isn't a regular file owned by `cbvps-admin` (never following a symlink), whose name is `cbvps` or a name in `/etc/cbvps/sites`
 2. Reads at most the first line and matches it against the four exact forms above; nothing from the file reaches a command line except a name already matched against the sites list and a commit matched as 40 hex digits
-3. Runs the engine for a valid request, as `deploy` by hand would, with the trigger `admin`; an invalid one is logged and dropped
-4. Deletes the file when the action has finished, whatever the result, so a bad request can't retrigger the path unit forever
+3. Runs the engine for a valid request, as `deploy` by hand would, with the trigger `admin`; an invalid one is logged by its name and the reason, never its content, and dropped
+4. Deletes the entry when the action has finished, whatever the result and valid or not, so a bad request can't retrigger the path unit forever; it repeats until no entry is left
+
+The read is bounded and under a timeout, so a file swapped for a FIFO can't hang it. Bash can't open a file without following a symlink, so one swapped in between the check and the read would be read once: it is still matched against the four forms and never logged.
 
 The page's states (A12): the request file exists and `running` doesn't: **queued**; `running` exists: **running**, with the action and who started it.
 
