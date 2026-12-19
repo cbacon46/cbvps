@@ -2,5 +2,6 @@
 # `deploy` (host.md H18): runs the engine as root. The server repo's deploy installs this as /usr/local/bin/deploy.
 #   deploy                    list the projects
 #   deploy <name> [commit]    deploy a project, or roll it back to a commit
+#   deploy <name> --restart   restart a project's service and check its health
 #   deploy cbvps [--check]    deploy the server repo, or show what it would change
 exec sudo /usr/local/lib/cbvps/deploy.sh "$@"

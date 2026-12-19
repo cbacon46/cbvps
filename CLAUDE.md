@@ -34,8 +34,8 @@ host/       cbvps-setup, host.conf (what is specific to this server), Caddyfile,
 engine/     deploy.sh (the engine), files (what the deploy installs), cbvps-deploy units, cbvps-admin units, deploy, add-site
 public/     the landing page: Index.html, Favicon.svg, css/
 admin/      the admin page: Server.js and its modules, css/Admin.css
-scripts/    Preview.js, PreviewAdmin.js
-test/       Host.test.js and Site.test.js (static), Engine.test.js, AddSite.test.js and Admin.test.js (behaviour), support/FakeServer.js
+scripts/    Preview.js, PreviewAdmin.js and AdminDemo.js (the admin preview's made-up server)
+test/       Host.test.js and Site.test.js (static), Engine.test.js, AddSite.test.js and Admin.test.js (behaviour), Joins.test.js (engine and admin together), support/FakeServer.js
 docs/       host.md, plan.md, admin.md
 ```
 
@@ -62,7 +62,7 @@ docs/       host.md, plan.md, admin.md
 - Links to the page's own files are relative (`css/Site.css`), so it also opens straight from disk.
 
 ## Testing
-- `node:test` only. Static checks run anywhere; the engine is tested through its command line against a throwaway server (`test/support/FakeServer.js`): a root folder, git repos standing in for GitHub, and stand-ins for `systemctl`, `caddy`, `curl`, `setpriv`, `sudo` and `flock` on `PATH`.
+- `node:test` only. Static checks run anywhere; the engine is tested through its command line against a throwaway server (`test/support/FakeServer.js`): a root folder, git repos standing in for GitHub, and stand-ins for `systemctl`, `caddy`, `curl`, `setpriv`, `sudo`, `flock` and `getent` on `PATH`. The admin page's tests (`test/Admin.test.js`) pass stand-ins for `systemctl`, `journalctl`, the health check and the host's numbers to `createAdmin`, so they run on Windows too.
 - The server repo's deploy runs these tests on the VPS before installing anything, so a red test stops a broken engine going live.
 
 ## Git

@@ -245,7 +245,7 @@ export class FakeServer {
 
   /**
    * Gives the server repo the admin page's three units and their engine/files lines (admin.md A21), as stand-ins for
-   * any this repo doesn't have yet. Returns the new commit.
+   * any this repo doesn't have yet, in a new commit, so the timer deploys it. Returns the commit.
    */
   addAdminUnits() {
     const work = join(this.base, 'work', 'cbvps');
@@ -257,6 +257,8 @@ export class FakeServer {
       if (!manifest.includes(`engine/${unit} `)) manifest += `engine/${unit} etc/systemd/system/${unit} 644\n`;
     }
     files['engine/files'] = manifest;
+    // Once this repo has the real units, addServerRepo copied them already; the commit still moves master.
+    files['docs/admin.md'] = '# The admin page\n';
     return this.commit('cbvps', files, 'Add the admin page\'s units');
   }
 
