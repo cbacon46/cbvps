@@ -248,6 +248,8 @@ deploy_project() {
 on_exit() {
   local status=$?
   trap - EXIT
+  # Every step here runs, even when one fails.
+  set +e
   if [[ $status -ne 0 ]]; then restore_files; fi
   if [[ $status -ne 0 && -n $PUT_BACK ]]; then
     git_p checkout --quiet --detach "$PUT_BACK" || true
@@ -297,9 +299,12 @@ read_site_conf() {
   if [[ -z $(conf_value "$conf" BRANCH) ]]; then refuse "deploy/site.conf needs BRANCH."; fi
 }
 
-# A setting from an env file. Like systemd's EnvironmentFile=, ignores quotes around the value.
+# A setting from an env file, read as with_env reads it: quotes around the value dropped.
 env_value() {
-  sed -n "s/^$2=//p" "$1" 2>/dev/null | tail -n 1 | tr -d "\r\"'"
+  local value
+  value=$(sed -n "s/^[[:space:]]*$2=//p" "$1" 2>/dev/null | tail -n 1 | tr -d '\r')
+  if [[ $value =~ ^\"(.*)\"$ || $value =~ ^\'(.*)\'$ ]]; then value=${BASH_REMATCH[1]}; fi
+  echo "$value"
 }
 
 # PORT in site.conf must be the one the app is told in its env file (H15).
@@ -364,8 +369,11 @@ run_backup_hook() {
   if ! git_p cat-file -e "$2:deploy/hooks/backup" 2>/dev/null; then return 0; fi
   local copy status=0
   copy=$(mktemp)
-  git_p show "$2:deploy/hooks/backup" >"$copy"
-  chmod 644 "$copy"
+  # Called from `if`, where set -e doesn't apply: each step that can fail is checked.
+  if ! git_p show "$2:deploy/hooks/backup" >"$copy" || ! chmod 644 "$copy"; then
+    rm -f "$copy"
+    return 1
+  fi
   in_project "$1" "$2" bash "$copy" || status=$?
   rm -f "$copy"
   return "$status"
@@ -471,9 +479,10 @@ finish_install() {
   if printf '%s\n' "${CHANGED[@]}" | grep -q '^etc/caddy/' && ! caddy_valid; then
     refuse "The new Caddy config doesn't validate, so every file is back as it was."
   fi
+  # Kept until the reloads succeed, so a failed reload still puts every file back.
+  reload_for "${CHANGED[@]}"
   rm -rf "$SAVED"
   SAVED=
-  reload_for "${CHANGED[@]}"
 }
 
 # After a failure: puts back the files replaced since begin_install, and removes the ones that were new.
@@ -531,7 +540,7 @@ server_step() {
     if [[ $mode == auto ]]; then return 0; fi
     refuse "There is no server repo at $SERVER_DIR (host.md §5)."
   fi
-  mkdir -p "$SERVER_STATE"
+  # --check fetches too, to compare with GitHub's master, and changes nothing on the server.
   git -C "$SERVER_DIR" fetch --quiet origin
   local latest previous
   latest=$(git -C "$SERVER_DIR" rev-parse "origin/$SERVER_BRANCH")
@@ -547,6 +556,7 @@ server_step() {
     rm -rf "$SERVER_COPY"
     return 0
   fi
+  mkdir -p "$SERVER_STATE"
   SERVER_FAILED=$latest
   trap server_on_exit EXIT
 
@@ -578,6 +588,7 @@ server_step() {
 server_on_exit() {
   local status=$?
   trap - EXIT
+  set +e
   rm -rf "$SERVER_COPY"
   if [[ $status -ne 0 ]]; then
     restore_files

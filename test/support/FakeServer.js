@@ -170,7 +170,7 @@ export class FakeServer {
 
   /**
    * Makes the server repo at /srv/cbvps from this repo's engine and host files, with one test of its own, so its
-   * deploy doesn't run these tests again. @param {{ testPasses?: boolean }} [options]
+   * deploy doesn't run these tests again.
    */
   addServerRepo() {
     const work = this.#newOrigin('cbvps');
