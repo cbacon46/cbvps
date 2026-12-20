@@ -516,6 +516,18 @@ test('the trigger is timer for --auto, hand otherwise, and only those and admin 
   assert.deepEqual(server.history('alpha').map(({ trigger }) => trigger), ['hand', 'admin', 'hand', 'timer']);
 });
 
+test('the server repo\'s tests run without the deploy\'s own variables, which would leak into their engines', { skip: LINUX_ONLY }, () => {
+  server.addServerRepo();
+  const latest = server.commit('cbvps', {
+    'test/Env.test.js': "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\n"
+      + "test('clean', () => { assert.equal(process.env.CBVPS_TRIGGER, undefined); assert.equal(process.env.CBVPS_LOCK_HELD, undefined); });\n",
+  });
+  const run = server.deploy('--auto');
+  assert.equal(run.status, 0, run.output);
+  assert.equal(server.head('cbvps'), latest, run.output);
+  assert.equal(server.history('cbvps').at(-1)?.result, 'ok', run.output);
+});
+
 test('the server repo has its own status folder and history', { skip: LINUX_ONLY }, () => {
   const first = server.addServerRepo();
   const latest = server.commit('cbvps', { 'README.md': 'v2\n' });

@@ -660,7 +660,8 @@ server_step() {
 
   STEP=test
   say "$SERVER_BRANCH at ${latest:0:7}; testing it before installing anything."
-  if ! (cd "$SERVER_COPY" && node --test --test-reporter=dot); then
+  # The tests run engines of their own: they get none of this run's variables, and not the lock.
+  if ! (cd "$SERVER_COPY" && env -u CBVPS_TRIGGER -u CBVPS_LOCK_HELD node --test --test-reporter=dot 9>&-); then
     refuse "The server repo's tests failed at ${latest:0:7}; keeping the engine and files that are installed."
   fi
   STEP=files

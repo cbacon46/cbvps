@@ -149,6 +149,11 @@ export class FakeServer {
     const env = { ...process.env };
     // Under `node --test`, a nested `node --test` (a project's or the server repo's tests) would report to this run.
     delete env.NODE_TEST_CONTEXT;
+    // On the server these tests run inside the engine's own deploy, which exports CBVPS_TRIGGER and CBVPS_LOCK_HELD:
+    // the engine under test must not inherit them, or every deploy it makes looks like the timer's.
+    for (const key of Object.keys(env)) {
+      if (key.startsWith('CBVPS_')) delete env[key];
+    }
     // Forward slashes, for Git Bash when these run on Windows.
     const slashes = (/** @type {string} */ path) => path.replaceAll('\\', '/');
     return {
