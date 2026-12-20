@@ -1,7 +1,7 @@
 # The Admin Page: Design and Build Plan
 
-**Status:** v1.0 (built: all four of §5's pieces in one pull request; §3 now records the details the build settled) · **Updated:** 2026-12-19
-**Related:** [host.md](host.md) (the server and the engine, H1–H21) · [plan.md](plan.md) (the landing page, C1–C10)
+**Status:** v1.1 (static and parked projects: A8, A9, §3.1, §3.2, with host.md H23 and H24; v1.0: built: all four of §5's pieces in one pull request; §3 now records the details the build settled) · **Updated:** 2026-12-19
+**Related:** [host.md](host.md) (the server and the engine, H1–H27) · [plan.md](plan.md) (the landing page, C1–C10)
 
 One private page for the whole server: what is deployed, how each deploy went, whether each project is up, its logs, and buttons to redeploy, restart or roll back. It is reached through an SSH tunnel only and is never on the internet.
 
@@ -17,8 +17,8 @@ One private page for the whole server: what is deployed, how each deploy went, w
 | A5 | **Actions go through request files:** to act, the admin writes one small file into `/var/spool/cbvps-admin/`. A root path unit (`cbvps-admin-run.path`) starts `cbvps-admin-run.service`, which runs the engine's request handler: it validates each request and runs the engine. Format and checks: §3.3 |
 | A6 | **The engine writes what the page reads:** for each project and the server repo, a root-owned, world-readable folder `/var/lib/cbvps/status/<name>/` holding a snapshot, the deploy history and a `running` marker (§3.1, §3.2). The admin reads only these files; it asks systemd for service state, runs the health check and reads host numbers itself, live on each page load |
 | A7 | **History:** the engine appends one line per deploy, rollback or restart, whoever started it (the timer, a person, the admin), and keeps the last 20 per project. A timer pass that finds nothing to deploy writes nothing. The full output stays in the journal |
-| A8 | **Status shown:** per project: service state and since when, the live health check, the deployed commit (hash, subject, date), the branch, how many commits are waiting, the `hold` and `failed` markers, and whether a deploy is queued or running. One host section: disk, memory, load, uptime, whether a reboot is pending, and when the deploy timer last ran |
-| A9 | **Actions:** per project, **Redeploy** (`deploy <name>`: the full run, and it releases a hold), **Restart** (A10) and **Roll back** to a chosen commit (`deploy <name> <commit>`, which sets a hold). For the server repo, **Deploy** (`deploy cbvps`) only. Nothing else: no stop or disable, no env editing, no `add-site`, no retiring, nothing on the host |
+| A8 | **Status shown:** per project: service state and since when, the live health check, the deployed commit (hash, subject, date), the branch, how many commits are waiting, the `hold` and `failed` markers, and whether a deploy is queued or running. A static project shows that it has no service, in place of the service state and health check, and a parked project shows since when it is parked. One host section: disk, memory, load, uptime, whether a reboot is pending, and when the deploy timer last ran |
+| A9 | **Actions:** per project, **Redeploy** (`deploy <name>`: the full run, and it releases a hold), **Restart** (A10) and **Roll back** to a chosen commit (`deploy <name> <commit>`, which sets a hold). For the server repo, **Deploy** (`deploy cbvps`) only. A static project (host.md H24) and a parked one (H23) have no **Restart**, having no service running; **Redeploy** brings a parked project back. Nothing else: no stop or disable, no parking, no env editing, no `add-site`, no retiring, nothing on the host |
 | A10 | **Restart:** a new engine command, `deploy <name> --restart`: waits for the deploy lock, restarts `<name>.service` only (not the project's other units), runs the same health check, and writes a `restart` line to the history. No hooks, no checkout, no marker changes |
 | A11 | **The branch is shown, never changed.** It stays in the project's `deploy/site.conf` (H13). Changing it from the page was considered and dropped |
 | A12 | **One request per project at a time:** a request waits for the deploy lock, as `deploy` by hand does. While a project has a request queued or a deploy running, the page shows that in place of its buttons, and a second request is refused |
@@ -62,12 +62,14 @@ SUBJECT=<the commit's subject line>
 BRANCH=master              from site.conf at that commit (branch_at)
 PORT=3001
 HEALTH_PATH=/healthz
+STATIC=<1, or empty>        1 for a static project, which has no PORT or HEALTH_PATH (host.md H24)
 WAITING=0                  commits on origin/BRANCH that aren't deployed
 HOLD=<40 hex, or empty>
+PARKED=<ISO 8601, UTC, or empty>   when it was parked (host.md H23)
 FAILED=<40 hex, or empty>
 UPDATED=<ISO 8601, UTC>    when the engine wrote this
 ```
-The server repo's snapshot has no `PORT`, `HEALTH_PATH` or `HOLD`.
+The server repo's snapshot has no `PORT`, `HEALTH_PATH`, `STATIC`, `HOLD` or `PARKED`.
 
 **`commits`:** the last 20 commits of `origin/BRANCH`, newest first: `<40 hex><TAB><ISO date><TAB><subject>`.
 
@@ -83,7 +85,7 @@ Times the engine writes (`UPDATED`, `running`, the history) are UTC, `2026-12-19
 <ISO start time, UTC>  <trigger>  <action>  <from>  <to>  <result>  <step>  <seconds>
 ```
 - **trigger:** `timer`, `hand` (`deploy` in a terminal) or `admin` (a request file). The engine decides it, not the units: `--auto` is `timer`, `--requests` is `admin`, anything else `hand`; it passes it to the processes it starts in `CBVPS_TRIGGER`
-- **action:** `deploy`, `rollback` or `restart`
+- **action:** `deploy`, `rollback`, `restart` or `park` (host.md H23; from and to are the same, as for a restart)
 - **from, to:** full commit hashes; the same for a restart
 - **result:** `ok` or `failed`
 - **step:** empty on `ok`; otherwise where it stopped: `check`, `backup`, `checkout`, `install`, `test`, `migrate`, `files`, `restart` or `health` (host.md §4's steps). For the server repo: `test` or `files`
