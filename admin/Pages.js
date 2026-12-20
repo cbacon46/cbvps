@@ -193,6 +193,10 @@ function badges({ project, service, health }) {
     badge('muted', 'no status yet');
   } else if (project.isServer) {
     badge(project.snapshot.failed ? 'bad' : 'ok', project.snapshot.failed ? 'newest master failed' : 'deployed');
+  } else if (project.snapshot.parked) {
+    badge('muted', 'parked');
+  } else if (project.snapshot.isStatic) {
+    badge('ok', 'static');
   } else if (service && service.active === 'active') {
     if (health?.ok) badge('ok', 'up');
     else badge('bad', 'unhealthy');
@@ -260,6 +264,10 @@ function facts(view, now) {
   const rows = [];
   if (project.isServer) {
     rows.push(['Deploy timer', serviceText(view.service, now)]);
+  } else if (snapshot?.parked) {
+    rows.push(['Parked', html`<span class="warn">since ${when(snapshot.parked, now)}: its service, timers, cron files and Caddy site are off the server, and the timer leaves it alone, until a redeploy</span>`]);
+  } else if (snapshot?.isStatic) {
+    rows.push(['Service', html`<span class="muted">none: a static project, whose files Caddy serves</span>`]);
   } else {
     rows.push(['Service', serviceText(view.service, now)]);
     rows.push(['Health', healthText(view)]);
@@ -408,9 +416,11 @@ function historyTable(project, now) {
 function actionsSection(project, now) {
   const busy = busyText(project, now);
   const confirm = (/** @type {Action} */ action) => projectUrl(project.name, `/confirm?action=${action}`);
+  // No restart for a static or parked project: neither has a service running.
+  const noService = project.snapshot?.isStatic || project.snapshot?.parked;
   const buttons = project.isServer
     ? html`<a class="button" href="${confirm('deploy')}">Deploy</a>`
-    : html`<a class="button" href="${confirm('redeploy')}">Redeploy</a> <a class="button" href="${confirm('restart')}">Restart</a>`;
+    : html`<a class="button" href="${confirm('redeploy')}">Redeploy</a>${noService ? '' : html` <a class="button" href="${confirm('restart')}">Restart</a>`}`;
   return html`<section class="card">
       <h2>Actions</h2>
       ${busy ?? html`<p class="buttons">${buttons}</p>
@@ -558,6 +568,10 @@ export function confirmPage({ project, action, choice, now }) {
       snapshot?.updated ? html` (${formatTime(snapshot.updated)})` : ''}; if the branch has moved since, its newer head`
     : html`the newest commit of the branch, which the engine fetches first`;
   const sameCommit = newest && snapshot?.commit === newest.hash;
+  // What ends a deploy or a rollback: a static project has no service to restart (host.md H24).
+  const ending = snapshot?.isStatic
+    ? html`It runs ${STEPS.join(', ')}. ${name} is static, so nothing is restarted: Caddy serves the files as soon as they are checked out. A failure puts ${name} back on the commit it was on.`
+    : html`It runs ${STEPS.join(', ')}, then restarts <code>${name}.service</code> and runs the health check. A failure before the restart puts ${name} back on the commit it was on and restarts nothing.`;
   /** @type {{ title: string, command: string, button: string, body: SafeHtml }} */
   let page;
   if (action === 'deploy') {
@@ -588,7 +602,8 @@ export function confirmPage({ project, action, choice, now }) {
         <dt>From</dt><dd>${from}</dd>
         <dt>To</dt><dd>${commitText(choice.hash, choice.subject)}</dd>
       </dl>
-      <p>It runs ${STEPS.join(', ')}, then restarts <code>${name}.service</code> and runs the health check. A failure before the restart puts ${name} back on the commit it was on and restarts nothing.</p>
+      <p>${ending}</p>${snapshot?.parked ? html`
+      <p class="warn">${name} is parked: this installs its files again and brings it back.</p>` : ''}
       <p class="warn">It holds automatic deploys of ${name} at <code>${short(choice.hash)}</code> until a redeploy.</p>`,
     };
   } else {
@@ -601,7 +616,8 @@ export function confirmPage({ project, action, choice, now }) {
         <dt>To</dt><dd>${newestText}</dd>
       </dl>${sameCommit ? html`
       <p class="muted">That is the commit already deployed: the same steps run again on it.</p>` : ''}
-      <p>It runs ${STEPS.join(', ')}, then restarts <code>${name}.service</code> and runs the health check. A failure before the restart puts ${name} back on the commit it was on and restarts nothing.</p>${
+      <p>${ending}</p>${snapshot?.parked ? html`
+      <p class="warn">${name} is parked: this installs its files again and brings it back.</p>` : ''}${
         snapshot?.hold ? html`
       <p class="warn">It releases the hold at <code>${short(snapshot.hold)}</code>: automatic deploys of ${name} start again.</p>` : ''}`,
     };

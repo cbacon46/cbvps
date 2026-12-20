@@ -2,9 +2,12 @@
 # add-site (host.md H19): adds a project to the server. The server repo's deploy installs this as
 # /usr/local/bin/add-site. The project's repo must already have a deploy/ folder (host.md §3).
 #   sudo add-site <name> <port> <git-ssh-url> [branch]
+#   sudo add-site <name> static <git-ssh-url> [branch]    a static project: no port and no service (H24)
 # Checks the name and port are free, makes the account, folders and env file, makes a read-only deploy key and waits
-# while you add it on GitHub, clones (the given branch, or the repo's default), adds the project to /etc/cbvps/sites,
-# deploys it, and prints the DNS record.
+# until GitHub accepts it, clones (the given branch, or the repo's default), waits while you add the project's
+# settings, adds the project to /etc/cbvps/sites, deploys it, and prints the DNS record if one is needed.
+# Safe to run again: when a run stops partway (the key wasn't on GitHub yet, say), the same command carries on from
+# where it stopped. /etc/<name>/add-site holds the arguments until the project is on the list.
 # CBVPS_ROOT puts every absolute path under another folder, for the tests (test/support/FakeServer.js).
 set -euo pipefail
 
@@ -16,79 +19,107 @@ HOST_CONF=$ROOT/srv/cbvps/host/host.conf
 main() {
   if [[ -z $ROOT && $EUID -ne 0 ]]; then exec sudo "$0" "$@"; fi
   if [[ $# -lt 3 || $# -gt 4 ]]; then
-    echo "Usage: add-site <name> <port> <git-ssh-url> [branch]   e.g. add-site dndsheets 3001 git@github.com:owner/repo.git" >&2
+    echo "Usage: add-site <name> <port | static> <git-ssh-url> [branch]   e.g. add-site dndsheets 3001 git@github.com:owner/repo.git" >&2
     exit 1
   fi
   local name=$1 port=$2 url=$3 branch=${4:-}
 
-  # 1. The name and port are free
+  # 1. The name and port are free, or this is a run that stopped being carried on
   check_arguments "$name" "$port" "$url" "$branch"
-  check_free "$name" "$port"
+  local started=$ROOT/etc/$name/add-site
+  if [[ -f $started ]]; then
+    if [[ $(cat "$started") != "$port $url $branch" ]]; then
+      refuse "$name was started with other arguments: add-site $name $(cat "$started"). Run that again to finish it, or remove what it made (host.md §6)."
+    fi
+    echo "Carrying on with $name from where add-site stopped."
+  else
+    check_free "$name" "$port"
+  fi
   local git_host
   git_host=$(host_of "$url")
 
-  # 2. The account, folders and env file (H10)
+  # 2. The account, folders and env file (H10). The arguments are written down before anything else is made.
   echo "1. Account $name and its folders"
-  useradd --system --user-group --home-dir "/srv/$name" --no-create-home --shell /usr/sbin/nologin "$name"
-  install -d -o "$name" -g "$name" -m 755 "$ROOT/srv/$name"
-  install -d -o "$name" -g "$name" -m 750 "$ROOT/var/lib/$name"
-  install -d -o root -g "$name" -m 750 "$ROOT/etc/$name"
+  mkdir -p "$ROOT/etc/$name"
+  chmod 750 "$ROOT/etc/$name"
+  echo "$port $url $branch" >"$started"
+  if ! id -u "$name" >/dev/null 2>&1; then
+    useradd --system --user-group --home-dir "/srv/$name" --no-create-home --shell /usr/sbin/nologin "$name"
+  fi
+  own "root:$name" "$ROOT/etc/$name"
+  mkdir -p "$ROOT/srv/$name" "$ROOT/var/lib/$name"
+  chmod 755 "$ROOT/srv/$name"
+  chmod 750 "$ROOT/var/lib/$name"
+  own "$name:$name" "$ROOT/srv/$name" "$ROOT/var/lib/$name"
   local env_file=$ROOT/etc/$name/env
-  printf 'PORT=%s\nHOST=127.0.0.1\n' "$port" >"$env_file"
-  chown "root:$name" "$env_file"
+  if [[ ! -f $env_file ]]; then
+    if [[ $port == static ]]; then
+      : >"$env_file"
+      echo "   ${env_file#"$ROOT"}: empty. A static project needs no settings."
+    else
+      printf 'PORT=%s\nHOST=127.0.0.1\n' "$port" >"$env_file"
+      echo "   ${env_file#"$ROOT"}: PORT=$port, HOST=127.0.0.1."
+    fi
+  fi
+  own "root:$name" "$env_file"
   chmod 640 "$env_file"
-  echo "   ${env_file#"$ROOT"}: PORT=$port, HOST=127.0.0.1. Add the project's other settings there."
 
-  # 3–4. A read-only deploy key, added on GitHub by hand
+  # 3–4. A read-only deploy key, added on GitHub by hand, and tried until GitHub accepts it
   echo "2. Deploy key"
   local key=$ROOT/etc/$name/deploy_key known=$ROOT/etc/$name/known_hosts
-  ssh-keygen -q -t ed25519 -N '' -C "$name@$(hostname)" -f "$key"
-  ssh-keyscan -q -t ed25519 "$git_host" >"$known"
-  chown "$name:$name" "$key" "$key.pub" "$known"
+  if [[ ! -f $key ]]; then ssh-keygen -q -t ed25519 -N '' -C "$name@$(hostname)" -f "$key"; fi
+  if [[ ! -s $known ]]; then ssh-keyscan -q -t ed25519 "$git_host" >"$known"; fi
+  own "$name:$name" "$key" "$key.pub" "$known"
   chmod 600 "$key" "$known"
-  echo "   $git_host's host key, as fetched now (compare it with the fingerprint $git_host publishes):"
-  ssh-keygen -l -f "$known" | sed 's/^/   /'
-  echo
-  echo "   Add this key to the repo as a deploy key, read-only (on GitHub: Settings → Deploy keys → Add deploy key):"
-  echo
-  cat "$key.pub"
-  echo
-  read -r -p "   Press Enter once it is added. " _
+  until can_read "$name" "$url"; do
+    echo "   $git_host's host key, as fetched (compare it with the fingerprint $git_host publishes):"
+    ssh-keygen -l -f "$known" | sed 's/^/   /'
+    echo
+    echo "   Add this key to the repo as a deploy key, read-only (on GitHub: Settings → Deploy keys → Add deploy key):"
+    echo
+    cat "$key.pub"
+    echo
+    if ! read -r -p "   Press Enter once it is added. " _; then
+      echo >&2
+      refuse "The key can't read $url yet. Add it, then run the same command again: it carries on from here."
+    fi
+  done
+  echo "   The key can read $url."
 
-  # 5. Clone (the branch asked for, or the default), check its deploy/site.conf, and list it. The engine then follows
-  # the BRANCH that site.conf names in the commit checked out here.
+  # 5. Clone (the branch asked for, or the default) and check its deploy/site.conf. The engine then follows the BRANCH
+  # that site.conf names in the commit checked out here.
   echo "3. Clone"
-  local clone_args=() where='its default branch'
-  if [[ -n $branch ]]; then
-    clone_args=(--branch "$branch")
-    where=$branch
+  local where='its default branch'
+  if [[ -n $branch ]]; then where=$branch; fi
+  if [[ ! -d $ROOT/srv/$name/.git ]]; then
+    local clone_args=()
+    if [[ -n $branch ]]; then clone_args=(--branch "$branch"); fi
+    as_account "$name" git clone --quiet "${clone_args[@]}" -c core.sshCommand="$(ssh_command "$name")" "$url" "$ROOT/srv/$name"
   fi
-  setpriv --reuid="$name" --regid="$name" --init-groups --reset-env -- git clone --quiet "${clone_args[@]}" \
-    -c core.sshCommand="ssh -i /etc/$name/deploy_key -o UserKnownHostsFile=/etc/$name/known_hosts -o IdentitiesOnly=yes" \
-    "$url" "$ROOT/srv/$name"
-  local conf=$ROOT/srv/$name/deploy/site.conf
-  if [[ ! -f $conf ]]; then
-    echo "The repo has no deploy/site.conf on $where (host.md §3). Add it, then: deploy $name" >&2
-  elif ! grep -qx "NAME=$name" "$conf" || ! grep -qx "PORT=$port" "$conf"; then
-    echo "deploy/site.conf doesn't say NAME=$name and PORT=$port. Fix it, then: deploy $name" >&2
-  elif [[ -n $branch ]] && ! grep -qx "BRANCH=$branch" "$conf"; then
-    echo "deploy/site.conf on $branch doesn't say BRANCH=$branch, so deploys will follow another branch. Fix it, then: deploy $name" >&2
-  fi
-  mkdir -p "$(dirname "$SITES")"
-  echo "$name" >>"$SITES"
-  echo "   Added $name to ${SITES#"$ROOT"}"
+  check_site_conf "$name" "$port" "$branch" "$where"
 
-  # 6. The first deploy
-  echo "4. First deploy"
+  # 6. The project's other settings, before the first deploy starts its service
+  if [[ $port != static ]]; then settings "$name" "$env_file"; fi
+
+  # 7. On the list, and the first deploy
+  mkdir -p "$(dirname "$SITES")"
+  if ! grep -qx -- "$name" "$SITES" 2>/dev/null; then echo "$name" >>"$SITES"; fi
+  echo "   Added $name to ${SITES#"$ROOT"}"
+  rm -f "$started"
+  echo "5. First deploy"
   local deployed=0
   bash "$ENGINE" "$name" || deployed=$?
 
-  # 7. DNS
+  # 8. DNS, when the name doesn't lead anywhere yet (H8: a wildcard record covers every project)
   local domain address
-  domain=$(sed -n 's/^DOMAIN=//p' "$HOST_CONF" 2>/dev/null | tail -n 1)
-  address=$(hostname -I | awk '{ print $1 }')
+  domain=$(sed -n 's/^DOMAIN=//p' "$HOST_CONF" 2>/dev/null | tail -n 1) || domain=
+  address=$(hostname -I 2>/dev/null | awk '{ print $1 }') || address=
   echo
-  echo "Add this DNS record (host.md H8): $name.${domain:-<domain>}  A  $address"
+  if [[ -n $domain ]] && getent hosts "$name.$domain" >/dev/null 2>&1; then
+    echo "$name.$domain already has a DNS record."
+  else
+    echo "Add this DNS record (host.md H8): $name.${domain:-<domain>}  A  ${address:-<this server>}"
+  fi
   echo "Then list the project in the server repo: a row in docs/host.md §2 and a <li> in public/Index.html."
   if [[ $deployed -ne 0 ]]; then
     echo "The first deploy failed (above). Fix it, then: deploy $name" >&2
@@ -96,13 +127,76 @@ main() {
   fi
 }
 
+# Runs a command as the project's account, as the engine does (host.md H14).
+#   $1 the account, then the command
+as_account() {
+  local account=$1
+  shift
+  setpriv --reuid="$account" --regid="$account" --init-groups --reset-env -- "$@"
+}
+
+# Sets the owner on the server. Under CBVPS_ROOT the account doesn't exist, so the tests leave owners as they are.
+#   $1 owner:group, then the paths
+own() {
+  if [[ -n $ROOT ]]; then return 0; fi
+  chown "$@"
+}
+
+# The ssh command git uses for this project: its own key and known_hosts, and no other key.
+ssh_command() {
+  echo "ssh -i /etc/$1/deploy_key -o UserKnownHostsFile=/etc/$1/known_hosts -o IdentitiesOnly=yes -o BatchMode=yes"
+}
+
+# Whether the project's key can read the repo yet.
+#   $1 the name, $2 the address
+can_read() {
+  as_account "$1" env GIT_SSH_COMMAND="$(ssh_command "$1")" timeout 30 git ls-remote --heads "$2" >/dev/null 2>&1
+}
+
+# Says what the clone's deploy/site.conf should hold and doesn't. Not fatal: the first deploy refuses with the reason.
+check_site_conf() {
+  local name=$1 port=$2 branch=$3 where=$4 conf=$ROOT/srv/$1/deploy/site.conf
+  if [[ ! -f $conf ]]; then
+    echo "The repo has no deploy/site.conf on $where (host.md §3). Add it, then: deploy $name" >&2
+  elif ! grep -qx "NAME=$name" "$conf"; then
+    echo "deploy/site.conf doesn't say NAME=$name. Fix it, then: deploy $name" >&2
+  elif [[ $port == static ]] && grep -qE '^(PORT|HEALTH_PATH)=' "$conf"; then
+    echo "deploy/site.conf has a PORT or HEALTH_PATH, so the project isn't static (H24). Fix it, then: deploy $name" >&2
+  elif [[ $port != static ]] && ! grep -qx "PORT=$port" "$conf"; then
+    echo "deploy/site.conf doesn't say PORT=$port. Fix it, then: deploy $name" >&2
+  elif [[ -n $branch ]] && ! grep -qx "BRANCH=$branch" "$conf"; then
+    echo "deploy/site.conf on $branch doesn't say BRANCH=$branch, so deploys will follow another branch. Fix it, then: deploy $name" >&2
+  fi
+}
+
+# The settings the repo's .env.example names that the env file doesn't have yet. When there are any, waits while they
+# are added, so the first deploy starts a service that has what it needs.
+#   $1 the name, $2 the env file
+settings() {
+  local name=$1 env_file=$2 example=$ROOT/srv/$1/.env.example key
+  local -a missing=()
+  if [[ -f $example ]]; then
+    while read -r key; do
+      if ! grep -q "^$key=" "$env_file"; then missing+=("$key"); fi
+    done < <(sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' "$example" | tr -d '\r')
+  fi
+  echo "4. Settings"
+  if [[ ${#missing[@]} -eq 0 ]]; then
+    echo "   ${env_file#"$ROOT"} has every setting .env.example names."
+    return 0
+  fi
+  echo "   .env.example also names: ${missing[*]}"
+  echo "   Add the ones this server needs, in another terminal: sudoedit /etc/$name/env"
+  read -r -p "   Press Enter to deploy. " _ || true
+}
+
 check_arguments() {
   local name=$1 port=$2 url=$3 branch=$4
   if [[ ! $name =~ ^[a-z][a-z0-9-]*$ || $name == cbvps ]]; then
     refuse "\"$name\" can't be a project name: lowercase letters, digits and dashes, starting with a letter, and not cbvps."
   fi
-  if [[ ! $port =~ ^[0-9]+$ ]] || ((port < 1024 || port > 65535)); then
-    refuse "\"$port\" can't be a port: a number from 1024 to 65535."
+  if [[ $port != static ]] && { [[ ! $port =~ ^[0-9]+$ ]] || ((port < 1024 || port > 65535)); }; then
+    refuse "\"$port\" can't be a port: a number from 1024 to 65535, or the word static."
   fi
   host_of "$url" >/dev/null
   if [[ -n $branch ]] && { [[ $branch == -* ]] || ! git check-ref-format --branch "$branch" >/dev/null 2>&1; }; then
@@ -120,7 +214,8 @@ host_of() {
   fi
 }
 
-# Every project on the server says its name and port in /srv/<name>/deploy/site.conf (H19).
+# Every project on the server says its name and port in /srv/<name>/deploy/site.conf (H19); one add-site hasn't
+# finished says its port in /etc/<name>/add-site.
 check_free() {
   local name=$1 port=$2 conf other dir
   for conf in "$ROOT"/srv/*/deploy/site.conf; do
@@ -130,6 +225,14 @@ check_free() {
     if [[ $other == "$name" ]]; then refuse "$name is already a project (${dir#"$ROOT"})."; fi
     if [[ $(sed -n 's/^PORT=//p' "$conf" | tail -n 1 | tr -d '\r') == "$port" ]]; then
       refuse "Port $port is already $other's (${conf#"$ROOT"})."
+    fi
+  done
+  local started
+  for started in "$ROOT"/etc/*/add-site; do
+    if [[ ! -f $started ]]; then continue; fi
+    if [[ $port != static && $(cut -d' ' -f1 "$started") == "$port" ]]; then
+      other=${started%/add-site}
+      refuse "Port $port is already ${other##*/}'s, which add-site hasn't finished (${started#"$ROOT"})."
     fi
   done
   local path

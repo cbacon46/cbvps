@@ -5,6 +5,8 @@
 #   deploy <name>             deploy the newest commit of the project's BRANCH, and clear a hold
 #   deploy <name> <commit>    deploy that commit (a rollback), and hold automatic deploys of the project
 #   deploy <name> --restart   restart the project's service and check its health (admin.md A10)
+#   deploy <name> --park      stop the project and take its files off the server, keeping its clone and data (H23)
+#   deploy <name> --remove    remove the project from the server, keeping a final copy of its data (H20; `remove-site`)
 #   deploy cbvps              deploy the server repo's newest master, then run the projects as the timer does
 #   deploy cbvps --check      print how the server files would change, and change nothing
 #   deploy.sh --auto          the timer: the server repo, then each project in /etc/cbvps/sites, when they moved
@@ -29,6 +31,8 @@ STATUS_ROOT=$ROOT/var/lib/cbvps/status
 SPOOL=$ROOT/var/spool/cbvps-admin
 NAME_PATTERN='^[a-z][a-z0-9-]*$'
 HEALTH_TRIES=20
+# How long a fetch from GitHub may take, in seconds: one that hangs would hold up every project after it (H16).
+FETCH_TIMEOUT=120
 # The admin page's account (admin.md A4): the only owner a request file may have. A test can name its own user.
 ADMIN_ACCOUNT=cbvps-admin
 if [[ -n $ROOT && -n ${CBVPS_TEST_ADMIN_ACCOUNT:-} ]]; then ADMIN_ACCOUNT=$CBVPS_TEST_ADMIN_ACCOUNT; fi
@@ -42,6 +46,8 @@ if [[ $EUID -eq 0 ]]; then OWNER=(-o root -g root); fi
 
 # Set for one project's deploy (set_project, read_site_conf).
 NAME= DIR= ENV_FILE= STATE= PORT= HEALTH_PATH= KEEP_BACKUPS=
+# 1 for a static project: no PORT and no HEALTH_PATH in site.conf, so no service; Caddy serves its files (H24).
+STATIC=
 # What on_exit does when a deploy stops: the commit to put back, and the commit to record as failed.
 PUT_BACK= DEPLOYING= RECORD=
 # The same for the server repo's deploy (server_step).
@@ -61,7 +67,7 @@ REQUEST=() WHY=
 # the server repo's deploy can replace this file while it runs.
 main() {
   if [[ -z $ROOT && $EUID -ne 0 ]]; then
-    echo "Run as root: deploy [name [commit | --restart]]" >&2
+    echo "Run as root: deploy [name [commit | --restart | --park | --remove]]" >&2
     exit 1
   fi
   set_trigger "${1:-}"
@@ -83,6 +89,8 @@ usage() {
   echo "Usage: deploy                    list the projects" >&2
   echo "       deploy <name> [commit]    deploy a project, or roll it back to a commit" >&2
   echo "       deploy <name> --restart   restart a project's service and check its health" >&2
+  echo "       deploy <name> --park      stop a project and take its files off the server; deploy <name> brings it back" >&2
+  echo "       deploy <name> --remove    remove a project from the server, keeping a final copy of its data" >&2
   echo "       deploy cbvps [--check]    deploy the server repo, or show what it would change" >&2
   exit 1
 }
@@ -179,9 +187,11 @@ refuse() {
 # timer's checks every minute leave nothing in the journal.
 as_account() { setpriv --reuid="$NAME" --regid="$NAME" --init-groups --reset-env -- "$@"; }
 git_p() { as_account git -C "$DIR" "$@"; }
+# Fetches the project's repo, giving up after FETCH_TIMEOUT.
+fetch_p() { as_account timeout "$FETCH_TIMEOUT" git -C "$DIR" fetch --quiet origin; }
 
-# `deploy <name> [commit | --restart]`: waits for the lock, then deploys, or restarts. A commit holds automatic deploys
-# until a deploy with no commit (H18).
+# `deploy <name> [commit | --restart | --park | --remove]`: waits for the lock, then deploys, restarts, parks or
+# removes. A commit holds automatic deploys until a deploy with no commit (H18).
 project_manual() {
   if [[ $# -gt 2 ]]; then usage; fi
   local name=$1 commit=${2:-}
@@ -189,9 +199,19 @@ project_manual() {
     echo "$name isn't a project in $SITES. Projects: $(site_names | tr '\n' ' ')" >&2
     exit 1
   fi
+  if [[ $commit == --remove ]]; then
+    # Asks before it waits for the lock, so a question nobody answers holds up no deploy.
+    confirm_remove "$name"
+    take_lock
+    remove_project "$name"
+    return
+  fi
+  if [[ $commit == -* && $commit != --restart && $commit != --park ]]; then usage; fi
   take_lock
   if [[ $commit == --restart ]]; then
     restart_project "$name"
+  elif [[ $commit == --park ]]; then
+    park_project "$name"
   elif [[ -n $commit ]]; then
     deploy_project "$name" rollback "$commit"
   else
@@ -209,13 +229,14 @@ deploy_project() {
   # From here, however the run ends, the exit trap rewrites the status folder.
   trap on_exit EXIT
 
-  # 1–2. The markers, and fetching. A project on hold is still fetched, quietly, so its status counts the commits
-  # waiting.
+  # 1–2. The markers, and fetching. A parked project is left alone (H23). A project on hold is still fetched, quietly,
+  # so its status counts the commits waiting.
+  if [[ $mode == auto && -f $STATE/parked ]]; then return 0; fi
   if [[ $mode == auto && -f $STATE/hold ]]; then
-    git_p fetch --quiet origin 2>/dev/null || true
+    fetch_p 2>/dev/null || true
     return 0
   fi
-  git_p fetch --quiet origin
+  if ! fetch_p; then refuse "Fetching from origin failed, or took longer than $FETCH_TIMEOUT seconds. Nothing changed."; fi
   local previous target branch=
   previous=$(git_p rev-parse HEAD)
   if [[ $mode == rollback ]]; then
@@ -237,12 +258,18 @@ deploy_project() {
     RECORD=$target
   fi
   DEPLOYING=$target
+  # A deploy by hand brings a parked project back: its files are installed again in step 8.
+  if [[ -f $STATE/parked ]]; then
+    rm -f "$STATE/parked"
+    say "$NAME was parked; this deploy brings it back."
+  fi
 
   # 3. What the commit being deployed says, then the backup
   read_site_conf "$target"
   check_port
   check_node "$target"
   check_files "$target"
+  check_static "$target"
   STEP=backup
   say "1. Back up"
   if ! run_backup_hook "$previous" "$target"; then refuse "The backup hook failed. Nothing changed."; fi
@@ -281,7 +308,12 @@ deploy_project() {
   install_project_files
   PUT_BACK=
 
-  # 10–11. Restart and check
+  # 10–11. Restart and check. A static project has no service: Caddy serves the files that were just checked out.
+  if [[ -n $STATIC ]]; then
+    say "7. No service to restart: Caddy serves the files."
+    say "Deployed ${target:0:7}."
+    return 0
+  fi
   STEP=restart
   say "7. Restart"
   systemctl restart "$NAME.service"
@@ -318,9 +350,11 @@ restart_project() {
   trap on_exit EXIT
   local head
   head=$(git_p rev-parse HEAD)
-  begin_action restart "$head" "$head"
   # The port and health path the running commit says.
   read_site_conf "$head"
+  if [[ -n $STATIC ]]; then refuse "$NAME is static: it has no service to restart."; fi
+  if [[ -f $STATE/parked ]]; then refuse "$NAME is parked. Bring it back with: deploy $NAME"; fi
+  begin_action restart "$head" "$head"
   STEP=restart
   say "Restarting $NAME.service at ${head:0:7}."
   systemctl restart "$NAME.service"
@@ -332,6 +366,93 @@ restart_project() {
   fi
   echo "$NAME: The health check failed after the restart. See: journalctl -u $NAME -n 50" >&2
   exit 1
+}
+
+# `deploy <name> --park` (H23): stops the project and takes every file it installed off the server (its units, cron
+# files and Caddy site), as a deploy does with a file that dropped out of deploy/files/. The clone, the data, the env
+# file and the account stay, and the timer leaves the project alone until `deploy <name>` installs it again. The
+# caller holds the lock.
+park_project() {
+  set_project "$1"
+  if [[ ! -d $DIR/.git ]]; then refuse "There is no clone at $DIR."; fi
+  if [[ -f $STATE/parked ]]; then refuse "$NAME is already parked. Bring it back with: deploy $NAME"; fi
+  mkdir -p "$STATE"
+  trap on_exit EXIT
+  local head
+  head=$(git_p rev-parse HEAD)
+  begin_action park "$head" "$head"
+  STEP=files
+  say "Parking $NAME at ${head:0:7}."
+  remove_installed
+  date -u +%Y-%m-%dT%H:%M:%SZ >"$STATE/parked"
+  say "Parked. Its clone, data and settings are kept. Bring it back with: deploy $NAME"
+}
+
+# Stops and disables the units the project installed, deletes every file it installed, and reloads systemd and Caddy:
+# what parking and removing a project share. Only files a project may install are touched (allowed_file).
+remove_installed() {
+  local -a old=() gone=()
+  local rel
+  if [[ -f $STATE/installed ]]; then mapfile -t old <"$STATE/installed"; fi
+  for rel in "${old[@]}"; do
+    if [[ -z $rel ]] || ! allowed_file "$rel"; then continue; fi
+    if [[ $rel == etc/systemd/system/* ]]; then systemctl disable --now --quiet "${rel##*/}" || true; fi
+    rm -f "$ROOT/${rel:?}"
+    say "   Removed /$rel"
+    gone+=("$rel")
+  done
+  reload_for "${gone[@]}"
+  : >"$STATE/installed"
+}
+
+# `deploy <name> --remove` asks for the project's name before anything is removed.
+confirm_remove() {
+  local name=$1 answer=
+  echo "This removes $name from this server: its service, timers, cron files and Caddy site, /srv/$name, /etc/$name,"
+  echo "/var/lib/$name and the account $name. A final copy of its data and settings is kept in /root."
+  read -r -p "Type $name to go on: " answer || true
+  if [[ $answer != "$name" ]]; then
+    echo "Nothing was removed." >&2
+    exit 1
+  fi
+}
+
+# `deploy <name> --remove` (H20; the `remove-site` command): takes a project off the server. The final copy comes
+# first, so a failure there removes nothing. What is left to do by hand is printed at the end. The caller holds the
+# lock, and has asked (confirm_remove).
+remove_project() {
+  set_project "$1"
+  # NAME is a project in the sites list (project_manual); the :? stops every removal below if it were ever empty.
+  local final
+  final=$ROOT/root/${NAME:?}-final-$(date -u +%Y%m%dT%H%M%SZ)
+  say "1. Final copy"
+  mkdir -p "$final"
+  chmod 700 "$final"
+  if [[ -d $ROOT/var/lib/$NAME ]]; then cp -a "$ROOT/var/lib/$NAME" "$final/data"; fi
+  if [[ -f $ENV_FILE ]]; then cp -a "$ENV_FILE" "$final/env"; fi
+  say "   ${final#"$ROOT"}"
+
+  say "2. Its units and files"
+  mkdir -p "$STATE"
+  remove_installed
+
+  say "3. Its folders and account"
+  rm -rf -- "$ROOT/srv/${NAME:?}" "$ROOT/etc/${NAME:?}" "$ROOT/var/lib/${NAME:?}" "$STATUS_ROOT/${NAME:?}"
+  rm -f -- "$SPOOL/${NAME:?}"
+  if getent passwd "$NAME" >/dev/null 2>&1; then userdel "$NAME"; fi
+
+  # Last, under the lock all along: until here the name is still a project, so a run that stopped can be run again.
+  say "4. Off the list of projects"
+  local kept
+  kept=$(grep -vx -- "$NAME" "$SITES" || true)
+  printf '%s' "$kept${kept:+$'\n'}" >"$SITES.cbvps-new"
+  mv -f "$SITES.cbvps-new" "$SITES"
+
+  say "Removed. Left to do by hand (host.md §6):"
+  echo "   - delete its deploy key on GitHub (the repo's Settings → Deploy keys)"
+  echo "   - remove its DNS record, unless a wildcard record covers it"
+  echo "   - remove its row in docs/host.md §2 and its <li> in public/Index.html, and merge"
+  echo "   - delete ${final#"$ROOT"} once nothing more is needed from it"
 }
 
 # 12. When a deploy stops: a failure before the restart puts the old commit back; a deploy of the branch records how it
@@ -386,8 +507,15 @@ read_site_conf() {
   PORT=$(conf_value "$conf" PORT)
   HEALTH_PATH=$(conf_value "$conf" HEALTH_PATH)
   KEEP_BACKUPS=$(conf_value "$conf" KEEP_BACKUPS)
-  if [[ ! $PORT =~ ^[0-9]+$ ]]; then refuse "deploy/site.conf needs PORT, a number."; fi
-  if [[ $HEALTH_PATH != /* ]]; then refuse "deploy/site.conf needs HEALTH_PATH, starting with /."; fi
+  STATIC=
+  if [[ -z $PORT && -z $HEALTH_PATH ]]; then
+    # A static project (H24): neither line, so no service and no health check. It needn't keep backups either.
+    STATIC=1
+    KEEP_BACKUPS=${KEEP_BACKUPS:-0}
+  else
+    if [[ ! $PORT =~ ^[0-9]+$ ]]; then refuse "deploy/site.conf needs PORT, a number (or neither PORT nor HEALTH_PATH, for a static project)."; fi
+    if [[ $HEALTH_PATH != /* ]]; then refuse "deploy/site.conf needs HEALTH_PATH, starting with /."; fi
+  fi
   if [[ ! $KEEP_BACKUPS =~ ^[0-9]+$ ]]; then refuse "deploy/site.conf needs KEEP_BACKUPS, a number."; fi
   if [[ -z $(conf_value "$conf" BRANCH) ]]; then refuse "deploy/site.conf needs BRANCH."; fi
 }
@@ -402,6 +530,7 @@ env_value() {
 
 # PORT in site.conf must be the one the app is told in its env file (H15).
 check_port() {
+  if [[ -n $STATIC ]]; then return 0; fi
   local port
   port=$(env_value "$ENV_FILE" PORT)
   if [[ $port != "$PORT" ]]; then
@@ -448,6 +577,14 @@ check_files() {
       refuse "deploy/files/$rel isn't a file a project may install (host.md §3). Nothing changed."
     fi
   done
+}
+
+# A static project is served by its Caddy site file and nothing else, so the commit must ship one (H24).
+check_static() {
+  if [[ -z $STATIC ]]; then return 0; fi
+  if ! git_p cat-file -e "$1:deploy/files/etc/caddy/sites/$NAME.caddy" 2>/dev/null; then
+    refuse "A static project needs deploy/files/etc/caddy/sites/$NAME.caddy, which serves its files (host.md §3). Nothing changed."
+  fi
 }
 
 # Runs a hook from deploy/hooks/ as the project's account, from its folder, with its env file loaded (H14).
@@ -640,7 +777,7 @@ server_step() {
     trap server_on_exit EXIT
   fi
   # --check fetches too, to compare with GitHub's master, and changes nothing on the server.
-  git -C "$SERVER_DIR" fetch --quiet origin
+  timeout "$FETCH_TIMEOUT" git -C "$SERVER_DIR" fetch --quiet origin
   local latest previous
   latest=$(git -C "$SERVER_DIR" rev-parse "origin/$SERVER_BRANCH")
   previous=$(git -C "$SERVER_DIR" rev-parse HEAD)
@@ -789,6 +926,7 @@ list_status() {
       continue
     fi
     printf '%-12s %s\n' "$name" "$(git_p log -1 --format='%h %s')"
+    if [[ -f $STATE/parked ]]; then printf '%-12s parked: `deploy %s` brings it back\n' '' "$name"; fi
     if [[ -f $STATE/hold ]]; then printf '%-12s on hold at %s: `deploy %s` releases it\n' '' "$(cut -c1-7 "$STATE/hold")" "$name"; fi
     if [[ -f $STATE/failed ]]; then printf '%-12s failed: %s\n' '' "$(cut -c1-7 "$STATE/failed")"; fi
     last_entry "$name"
@@ -809,7 +947,7 @@ last_entry() {
 
 # Starts a deploy, rollback or restart of the project in NAME (or the server repo): from here the exit trap writes its
 # history line, and the running marker says it is under way (admin.md §3.1).
-#   $1 deploy, rollback or restart; $2 the commit it starts from; $3 the commit it deploys
+#   $1 deploy, rollback, restart or park; $2 the commit it starts from; $3 the commit it deploys
 begin_action() {
   ACTION=$1 FROM=$2 TO=$3 STEP=check
   START_EPOCH=$(date +%s)
@@ -865,12 +1003,14 @@ write_status() {
 
   local -a snapshot=("NAME=$NAME" "COMMIT=$head" "COMMIT_DATE=$date" "SUBJECT=$subject" "BRANCH=$branch")
   if [[ $NAME != "$SERVER_NAME" ]]; then
-    local port health
+    local port health static=
     port=$(conf_value "$conf" PORT)
     health=$(conf_value "$conf" HEALTH_PATH)
+    if [[ -n $conf && -z $port && -z $health ]]; then static=1; fi
     if [[ ! $port =~ ^[0-9]+$ ]]; then port=; fi
     if [[ $health != /* ]]; then health=; fi
-    snapshot+=("PORT=$port" "HEALTH_PATH=$health" "WAITING=$waiting" "HOLD=$(marker "$state/hold")")
+    snapshot+=("PORT=$port" "HEALTH_PATH=$health" "STATIC=$static" "WAITING=$waiting" "HOLD=$(marker "$state/hold")"
+      "PARKED=$(marker "$state/parked")")
   else
     snapshot+=("WAITING=$waiting")
   fi
