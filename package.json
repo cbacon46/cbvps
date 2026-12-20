@@ -11,6 +11,7 @@
   "scripts": {
     "preview": "node scripts/Preview.js",
     "preview:admin": "node scripts/PreviewAdmin.js",
+    "new-project": "node scripts/NewProject.js",
     "test": "node --test"
   }
 }

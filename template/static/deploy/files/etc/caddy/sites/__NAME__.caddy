@@ -1,0 +1,14 @@
+# The site: Caddy serves public/ only, never the clone itself, so .git is never reachable. The cbvps deploy installs
+# this from deploy/files/. HSTS, compression, no access logs and noindex come from (common), in the cbvps Caddyfile.
+# For a password on every request, add a line after `import common`: `import private <user> <hash>`, with the hash
+# `caddy hash-password` prints (cbvps docs/host.md H25).
+{{NAME}}.{{DOMAIN}} {
+	import common
+	root * /srv/{{NAME}}/public
+	file_server
+	header {
+		Content-Security-Policy "default-src 'self'; frame-ancestors 'none'"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "same-origin"
+	}
+}

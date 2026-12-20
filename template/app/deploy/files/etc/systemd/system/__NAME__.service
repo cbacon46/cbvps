@@ -1,0 +1,29 @@
+# The app as a systemd service. The cbvps deploy installs this from deploy/files/ (cbvps docs/host.md §3).
+[Unit]
+Description={{NAME}} ({{NAME}}.{{DOMAIN}})
+After=network.target
+
+[Service]
+Type=simple
+User={{NAME}}
+Group={{NAME}}
+WorkingDirectory=/srv/{{NAME}}
+EnvironmentFile=/etc/{{NAME}}/env
+ExecStart=/usr/bin/node server/Server.js
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+
+# The server is shared (cbvps docs/host.md H26): past this much memory the app is stopped and restarted, so it can't
+# take the other projects down with it.
+MemoryMax=512M
+
+# The code is read-only to the app; only the data folder is writable.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/{{NAME}}
+
+[Install]
+WantedBy=multi-user.target
