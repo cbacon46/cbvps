@@ -115,6 +115,13 @@ The page's states (A12): the request file exists and `running` doesn't: **queued
 Deploys by the timer log to `cbvps-deploy`; deploys from the admin log to `cbvps-admin-run`. Hook output isn't prefixed with the project's name, but deploys run one at a time under the lock, so a history entry's start time and its seconds pick out exactly its lines: `journalctl -u cbvps-deploy -u cbvps-admin-run --since … --until …`. A deploy by `hand` printed to the terminal it ran in, so its history entry has no log link; the page says so.
 
 ## 4. Reaching It
+From this repo on the PC:
+```
+npm run admin
+```
+It opens the tunnel below, to the account and domain in `host/host.conf`, waits until it answers, and opens `http://localhost:8081` in the browser. The tunnel stays up while it runs; Ctrl+C closes it. `PORT` changes the port on the PC. It is the same tunnel as by hand, so A2 is unchanged: the page is still reached only through SSH.
+
+By hand:
 ```
 ssh -L 8081:/run/cbvps-admin/admin.sock cbacon@129.121.161.74
 ```

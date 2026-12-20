@@ -27,6 +27,7 @@ Each project documents its own app and its `deploy/` folder in its own repo (dnd
 - `npm test`: run the checks (`node --test`). The engine and `add-site` tests are Linux only and skipped on Windows; `CBVPS_TEST_ENGINE=1 npm test` runs them in Git Bash too
 - `npm run preview`: serve `public/` at `http://localhost:8080` with the same headers as Caddy
 - `npm run preview:admin`: serve the admin page with made-up projects on a port on `127.0.0.1` (it prints the URL)
+- `npm run admin`: open the live admin page: starts the SSH tunnel and opens the browser (admin.md §4)
 - `npm run new-project -- <name> <folder> [--static]`: write a starting `deploy/` folder into a project's repo (host.md H27)
 - No `npm install`: there are no packages
 
@@ -37,8 +38,8 @@ engine/     deploy.sh (the engine), files (what the deploy installs), cbvps-depl
 public/     the landing page: Index.html, Favicon.svg, css/
 admin/      the admin page: Server.js and its modules, css/Admin.css
 template/   app/ and static/: the starting deploy/ folder for each kind of project (`{{KEY}}` and `__NAME__` filled in by NewProject.js)
-scripts/    Preview.js, PreviewAdmin.js and AdminDemo.js (the admin preview's made-up server), NewProject.js
-test/       Host.test.js and Site.test.js (static), Engine.test.js, AddSite.test.js, Admin.test.js and NewProject.test.js (behaviour), Joins.test.js (engine and admin together), support/FakeServer.js
+scripts/    Preview.js, PreviewAdmin.js and AdminDemo.js (the admin preview's made-up server), NewProject.js, Admin.js (opens the live admin page)
+test/       Host.test.js and Site.test.js (static), Engine.test.js, AddSite.test.js, Admin.test.js, NewProject.test.js and AdminCommand.test.js (behaviour), Joins.test.js (engine and admin together), support/FakeServer.js
 docs/       host.md, plan.md, admin.md
 ```
 
