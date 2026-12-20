@@ -1,0 +1,2 @@
+# The whole test suite. A failure puts the old commit back and restarts nothing (cbvps docs/host.md §3).
+node --test --test-reporter=dot

@@ -1,0 +1,9 @@
+#!/bin/sh
+# `remove-site <name>` (host.md H20, §6): removes a project from the server, after asking for its name. The engine
+# does it, under the deploy lock, and keeps a final copy of the project's data and settings in /root. The server
+# repo's deploy installs this as /usr/local/bin/remove-site.
+if [ $# -ne 1 ]; then
+  echo "Usage: remove-site <name>" >&2
+  exit 1
+fi
+exec sudo /usr/local/lib/cbvps/deploy.sh "$1" --remove

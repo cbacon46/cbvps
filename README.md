@@ -5,3 +5,4 @@ The server repo for the VPS: host setup, the Caddy config every site shares, the
 - `npm test`: run the checks
 - `npm run preview`: look at the landing page at `http://localhost:8080`
 - `npm run preview:admin`: look at the admin page with made-up projects
+- `npm run new-project -- <name> <folder> [--static]`: write a starting `deploy/` folder into a new project's repo

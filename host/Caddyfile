@@ -23,4 +23,12 @@
 	}
 }
 
+# For a site that isn't for everyone, such as staging that holds a client's data (H25): a password on every request.
+# In the site block: `import private <user> <hash>`, with the hash `caddy hash-password` prints.
+(private) {
+	basic_auth {
+		{args[0]} {args[1]}
+	}
+}
+
 import /etc/caddy/sites/*.caddy

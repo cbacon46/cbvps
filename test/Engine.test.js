@@ -377,7 +377,7 @@ test('a deploy writes the status folder and a history line, with the running mar
 
   const snapshot = server.snapshot('alpha');
   assert.deepEqual(Object.keys(snapshot), ['NAME', 'COMMIT', 'COMMIT_DATE', 'SUBJECT', 'BRANCH', 'PORT', 'HEALTH_PATH',
-    'WAITING', 'HOLD', 'FAILED', 'UPDATED']);
+    'STATIC', 'WAITING', 'HOLD', 'PARKED', 'FAILED', 'UPDATED']);
   assert.equal(snapshot.NAME, 'alpha');
   assert.equal(snapshot.COMMIT, latest);
   assert.match(snapshot.COMMIT_DATE, GIT_DATE);
@@ -763,4 +763,120 @@ test('the handler takes no arguments, and leaves quietly when there is no spool 
   const run = handleRequests();
   assert.equal(run.status, 0, run.output);
   assert.equal(run.output, '');
+});
+
+test('a fetch is given up on after a while, so one that hangs can\'t hold up the other projects', { skip: LINUX_ONLY }, () => {
+  server.addProject('alpha');
+  server.commit('alpha', { 'README.md': 'v2\n' });
+  const run = server.deploy('--auto');
+  assert.equal(run.status, 0, run.output);
+  assert.ok(run.log.includes('setpriv alpha timeout'), run.log.join('\n'));
+});
+
+test('a static project is checked out and its Caddy site installed, with no service and no health check', { skip: LINUX_ONLY }, () => {
+  server.addProject('alpha', { static: true });
+  const latest = server.commit('alpha', { 'public/Index.html': '<!DOCTYPE html>\n<title>v2</title>\n' });
+
+  const run = server.deploy('--auto');
+
+  assert.equal(run.status, 0, run.output);
+  assert.equal(server.head('alpha'), latest);
+  assert.ok(server.exists('etc/caddy/sites/alpha.caddy'));
+  assert.ok(run.log.includes('systemctl reload caddy'));
+  assert.ok(!run.log.some((line) => line.startsWith('systemctl restart') || line.startsWith('curl ')), run.log.join('\n'));
+  assert.match(run.stdout, /No service to restart: Caddy serves the files/);
+  const snapshot = server.snapshot('alpha');
+  assert.equal(snapshot.STATIC, '1');
+  assert.equal(snapshot.PORT, '');
+  assert.deepEqual(server.history('alpha').map((entry) => [entry.action, entry.result]), [['deploy', 'ok']]);
+
+  const restart = server.deploy('alpha', '--restart');
+  assert.notEqual(restart.status, 0);
+  assert.match(restart.stderr, /alpha is static: it has no service to restart/);
+  assert.equal(server.history('alpha').length, 1, 'a refused restart adds no history line');
+});
+
+test('a static project with no Caddy site file is refused, and a project with a port isn\'t static', { skip: LINUX_ONLY }, () => {
+  const first = server.addProject('alpha', { static: true });
+  server.commit('alpha', { 'deploy/files/etc/caddy/sites/alpha.caddy': null });
+  const run = server.deploy('--auto');
+  assert.equal(server.head('alpha'), first);
+  assert.match(run.stderr, /A static project needs deploy\/files\/etc\/caddy\/sites\/alpha\.caddy/);
+
+  server.addProject('beta', { port: 3102 });
+  server.commit('beta', { 'README.md': 'v2\n' });
+  assert.equal(server.deploy('--auto').status, 0);
+  assert.equal(server.snapshot('beta').STATIC, '');
+});
+
+test('parking a project takes its files off the server and the timer leaves it alone until a deploy by hand', { skip: LINUX_ONLY }, () => {
+  server.addProject('alpha', {
+    files: { 'deploy/files/etc/cron.d/alpha': '30 3 * * * alpha true\n' },
+  });
+  assert.equal(server.deploy('alpha').status, 0);
+  const head = server.head('alpha');
+  assert.ok(server.exists('etc/systemd/system/alpha.service'));
+
+  const park = server.deploy('alpha', '--park');
+  assert.equal(park.status, 0, park.output);
+  for (const file of ['etc/systemd/system/alpha.service', 'etc/caddy/sites/alpha.caddy', 'etc/cron.d/alpha']) {
+    assert.ok(!server.exists(file), `${file} is gone`);
+  }
+  assert.ok(park.log.includes('systemctl disable --now --quiet alpha.service'));
+  assert.ok(park.log.includes('systemctl daemon-reload') && park.log.includes('systemctl reload caddy'));
+  assert.ok(server.exists('srv/alpha/deploy/site.conf') && server.exists('etc/alpha/env'), 'the clone and settings stay');
+  assert.match(server.snapshot('alpha').PARKED, /^\d{4}-\d{2}-\d{2}T/);
+  assert.deepEqual(server.history('alpha').at(-1)?.action, 'park');
+  assert.match(server.deploy().stdout, /parked: `deploy alpha` brings it back/);
+
+  assert.match(server.deploy('alpha', '--park').stderr, /already parked/);
+  assert.match(server.deploy('alpha', '--restart').stderr, /alpha is parked/);
+
+  server.commit('alpha', { 'README.md': 'v2\n' });
+  const timer = server.deploy('--auto');
+  assert.equal(timer.status, 0, timer.output);
+  assert.equal(server.head('alpha'), head, 'the timer leaves a parked project alone');
+  assert.equal(timer.output, '', 'quietly');
+  assert.ok(!timer.log.some((line) => line.startsWith('setpriv alpha timeout')), 'without fetching');
+
+  const back = server.deploy('alpha');
+  assert.equal(back.status, 0, back.output);
+  assert.notEqual(server.head('alpha'), head);
+  assert.ok(server.exists('etc/systemd/system/alpha.service') && server.exists('etc/cron.d/alpha'));
+  assert.ok(!server.exists('var/lib/alpha/deploy/parked'));
+  assert.equal(server.snapshot('alpha').PARKED, '');
+  assert.ok(back.log.includes('systemctl restart alpha.service'));
+});
+
+test('removing a project asks for its name, keeps a final copy, and takes everything else away', { skip: LINUX_ONLY }, () => {
+  server.addProject('alpha');
+  server.addProject('beta', { port: 3102 });
+  assert.equal(server.deploy('alpha').status, 0);
+  server.write('var/lib/alpha/app.db', 'the data');
+  server.addAccount('alpha');
+
+  const unsure = server.runScript(ENGINE, ['alpha', '--remove'], { input: 'beta\n' });
+  assert.notEqual(unsure.status, 0);
+  assert.match(unsure.stderr, /Nothing was removed/);
+  assert.ok(server.exists('srv/alpha') && server.exists('etc/systemd/system/alpha.service'));
+  assert.ok(!unsure.log.some((line) => line.startsWith('flock ')), 'it asks before it waits for the lock');
+
+  const run = server.runScript(ENGINE, ['alpha', '--remove'], { input: 'alpha\n' });
+  assert.equal(run.status, 0, run.output);
+  for (const path of ['srv/alpha', 'etc/alpha', 'var/lib/alpha', 'var/lib/cbvps/status/alpha',
+    'etc/systemd/system/alpha.service', 'etc/caddy/sites/alpha.caddy']) {
+    assert.ok(!server.exists(path), `${path} is gone`);
+  }
+  assert.equal(server.read('etc/cbvps/sites'), 'beta\n');
+  assert.ok(run.log.includes('systemctl disable --now --quiet alpha.service'));
+  assert.ok(run.log.includes('userdel alpha'));
+  const final = /^alpha: {4}(\/root\/alpha-final-\d{8}T\d{6}Z)$/m.exec(run.stdout)?.[1];
+  assert.ok(final, run.stdout);
+  assert.equal(server.read(`${final}/data/app.db`), 'the data');
+  assert.match(server.read(`${final}/env`), /^PORT=3101$/m);
+  assert.ok(server.exists('srv/beta') && server.exists('etc/beta/env'), 'the other project is untouched');
+
+  const gone = server.deploy('alpha', '--remove');
+  assert.match(gone.stderr, /alpha isn't a project/);
+  assert.match(server.deploy('cbvps', '--remove').stderr, /The server repo deploys master only/);
 });

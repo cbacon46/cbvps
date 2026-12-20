@@ -124,9 +124,11 @@ export function createHandler(options = {}) {
     const project = await readProject(paths, name);
     const unit = name === SERVER_NAME ? 'cbvps-deploy.timer' : `${name}.service`;
     const snapshot = project.snapshot;
+    // A static project has no service, and a parked one's is off the server: neither is asked about.
+    const noService = !project.isServer && (snapshot?.isStatic || snapshot?.parked);
     const [service, healthResult] = await Promise.all([
-      serviceState(run, unit),
-      !project.isServer && snapshot?.port && snapshot.healthPath
+      noService ? Promise.resolve(null) : serviceState(run, unit),
+      !noService && !project.isServer && snapshot?.port && snapshot.healthPath
         ? health(snapshot.port, snapshot.healthPath)
         : Promise.resolve(null),
     ]);
@@ -187,6 +189,8 @@ export function createHandler(options = {}) {
   function checkAction(status, action, commit) {
     const allowed = status.isServer ? ACTIONS.server : ACTIONS.project;
     if (!action || !allowed.includes(action)) return null;
+    // The engine refuses to restart a static or parked project: neither has a service running.
+    if (action === 'restart' && (status.snapshot?.isStatic || status.snapshot?.parked)) return null;
     if (action !== 'rollback') return { action: /** @type {Action} */ (action), choice: null };
     const choice = rollbackChoices(status).find((item) => item.hash === commit);
     return choice ? { action: /** @type {Action} */ (action), choice } : null;

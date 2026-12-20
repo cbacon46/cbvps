@@ -674,3 +674,41 @@ test('the host numbers are read live, and the timer from systemd', async (t) => 
     ['systemctl', 'show', 'cbvps-deploy.timer', '--property=LastTriggerUSec', '--timestamp=unix', '--no-pager'],
   ]);
 });
+
+test('a static project shows no service and has no restart (host.md H24)', async (t) => {
+  const root = makeRoot(t);
+  writeFixture(root);
+  const file = join(root, '/var/lib/cbvps/status/alpha/snapshot');
+  writeFileSync(file, readFileSync(file, 'utf8').replace('PORT=3101\nHEALTH_PATH=/healthz\n', 'PORT=\nHEALTH_PATH=\nSTATIC=1\n'));
+  const { port, calls } = await serve(t, root);
+
+  const page = (await send(port, '/project/alpha')).body;
+  assert.match(page, /<span class="badge badge-ok">static<\/span>/);
+  assert.match(page, /none: a static project, whose files Caddy serves/);
+  assert.match(page, /confirm\?action=redeploy/);
+  assert.doesNotMatch(page, /confirm\?action=restart/);
+  assert.ok(!calls.some((call) => call.args.includes('alpha.service')), 'systemd isn\'t asked about a service it doesn\'t have');
+
+  assert.equal((await send(port, '/project/alpha/confirm?action=restart')).status, 400);
+  const redeploy = (await send(port, '/project/alpha/confirm?action=redeploy')).body;
+  assert.match(redeploy, /alpha is static, so nothing is restarted/);
+});
+
+test('a parked project says so, lists the park in its history, and a redeploy brings it back (host.md H23)', async (t) => {
+  const root = makeRoot(t);
+  writeFixture(root);
+  const folder = join(root, '/var/lib/cbvps/status/alpha');
+  writeFileSync(join(folder, 'snapshot'), `${readFileSync(join(folder, 'snapshot'), 'utf8')}PARKED=2026-12-19T11:00:00Z\n`);
+  writeFileSync(join(folder, 'history'),
+    `${readFileSync(join(folder, 'history'), 'utf8')}${['2026-12-19T11:00:00Z', 'hand', 'park', ALPHA[1], ALPHA[1], 'ok', '', 1].join('\t')}\n`);
+  const { port } = await serve(t, root);
+
+  const overview = (await send(port, '/')).body;
+  assert.match(overview, /<span class="badge badge-muted">parked<\/span>/);
+  const page = (await send(port, '/project/alpha')).body;
+  assert.match(page, /<dt>Parked<\/dt>/);
+  assert.match(page, /<td>park<\/td>/);
+  assert.doesNotMatch(page, /confirm\?action=restart/);
+  assert.equal((await send(port, '/project/alpha/confirm?action=restart')).status, 400);
+  assert.match((await send(port, '/project/alpha/confirm?action=redeploy')).body, /alpha is parked: this installs its files again and brings it back/);
+});

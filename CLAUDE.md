@@ -7,7 +7,7 @@ Every decision is in `docs/`. Read the relevant document before starting work.
 
 | Document | Covers |
 |---|---|
-| `docs/host.md` | The server: setup, Caddy, the project contract, the engine, deploys, the project list (H1–H21) |
+| `docs/host.md` | The server: what it is for, setup, Caddy, the project contract, the engine, deploys, the project list (H1–H27) |
 | `docs/plan.md` | The landing page (C1–C10) |
 | `docs/admin.md` | The admin page: what it shows and does, the status files and request files it shares with the engine (A1–A21) |
 
@@ -16,7 +16,8 @@ Each project documents its own app and its `deploy/` folder in its own repo (dnd
 ## Rules for Claude
 - If the work needs a decision changed, **stop and ask**. Once the change is agreed, update that document's decision table.
 - **Never add a package**, a script on the page, or a file from another host (C2, C9). Ask first if something seems to need one.
-- **Adding a project** means a row in the project list (host.md §2) and a `<li>` in `public/Index.html`, together; the tests check they match.
+- **Adding a project** means a row in the project list (host.md §2) and a `<li>` in `public/Index.html`, together; the tests check they match. `npm run new-project` writes the project's `deploy/` folder from `template/` (host.md H27).
+- **This server is for staging and personal projects**; production runs elsewhere (host.md H22). Don't add a way out of `noindex`, or anything that makes a project's `deploy/` folder serve another host.
 - **The engine runs as root on the live server.** Every absolute path in `engine/` goes through `CBVPS_ROOT`, so the tests can't touch the real `/etc`, even when they run as root during a deploy. Never read `site.conf` or an env file by running it.
 - **`host/cbvps-setup` is run by hand only**, never by the deploy.
 - **The admin page has no privilege.** `cbvps-admin.service` runs `admin/` in place from `/srv/cbvps/admin` as the `cbvps-admin` account, on a socket only its group opens. It reads the engine's status files and writes request files; only the engine (`deploy.sh --requests`, as root) acts on them, and trusts nothing in them (host.md H21, admin.md §3.3).
@@ -26,22 +27,24 @@ Each project documents its own app and its `deploy/` folder in its own repo (dnd
 - `npm test`: run the checks (`node --test`). The engine and `add-site` tests are Linux only and skipped on Windows; `CBVPS_TEST_ENGINE=1 npm test` runs them in Git Bash too
 - `npm run preview`: serve `public/` at `http://localhost:8080` with the same headers as Caddy
 - `npm run preview:admin`: serve the admin page with made-up projects on a port on `127.0.0.1` (it prints the URL)
+- `npm run new-project -- <name> <folder> [--static]`: write a starting `deploy/` folder into a project's repo (host.md H27)
 - No `npm install`: there are no packages
 
 ## Project Layout
 ```
 host/       cbvps-setup, host.conf (what is specific to this server), Caddyfile, journald.conf, cbvps.caddy
-engine/     deploy.sh (the engine), files (what the deploy installs), cbvps-deploy units, cbvps-admin units, deploy, add-site
+engine/     deploy.sh (the engine), files (what the deploy installs), cbvps-deploy units, cbvps-admin units, deploy, add-site, remove-site
 public/     the landing page: Index.html, Favicon.svg, css/
 admin/      the admin page: Server.js and its modules, css/Admin.css
-scripts/    Preview.js, PreviewAdmin.js and AdminDemo.js (the admin preview's made-up server)
-test/       Host.test.js and Site.test.js (static), Engine.test.js, AddSite.test.js and Admin.test.js (behaviour), Joins.test.js (engine and admin together), support/FakeServer.js
+template/   app/ and static/: the starting deploy/ folder for each kind of project (`{{KEY}}` and `__NAME__` filled in by NewProject.js)
+scripts/    Preview.js, PreviewAdmin.js and AdminDemo.js (the admin preview's made-up server), NewProject.js
+test/       Host.test.js and Site.test.js (static), Engine.test.js, AddSite.test.js, Admin.test.js and NewProject.test.js (behaviour), Joins.test.js (engine and admin together), support/FakeServer.js
 docs/       host.md, plan.md, admin.md
 ```
 
 ## Code Standards
 - **Modules:** ES modules (`"type": "module"`), Node built-ins only
-- **Shell:** bash with `set -euo pipefail`. Scripts the deploy installs and may replace while they run (`engine/deploy.sh`, `add-site`, `cbvps-setup`) keep everything in functions with `main "$@"` on the last line; one-line wrappers (`engine/deploy`) needn't. `set -e` doesn't apply inside a function called from `if`, `||` or `&&`, so a step that must stop the deploy is called on its own line or checked by hand, and the exit trap puts things back
+- **Shell:** bash with `set -euo pipefail`. Scripts the deploy installs and may replace while they run (`engine/deploy.sh`, `add-site`, `cbvps-setup`) keep everything in functions with `main "$@"` on the last line; one-line wrappers (`engine/deploy`, `engine/remove-site`) needn't. `set -e` doesn't apply inside a function called from `if`, `||` or `&&`, so a step that must stop the deploy is called on its own line or checked by hand, and the exit trap puts things back
 - **Style:** 2-space indent (tabs in `*.caddy` and the Caddyfile, as `caddy fmt` writes them), single quotes, semicolons, LF line endings (enforced by `.editorconfig` and `.gitattributes`). No formatter
 - **Types:** `// @ts-check` at the top of JS files; JSDoc types on functions
 
@@ -62,7 +65,7 @@ docs/       host.md, plan.md, admin.md
 - Links to the page's own files are relative (`css/Site.css`), so it also opens straight from disk.
 
 ## Testing
-- `node:test` only. Static checks run anywhere; the engine is tested through its command line against a throwaway server (`test/support/FakeServer.js`): a root folder, git repos standing in for GitHub, and stand-ins for `systemctl`, `caddy`, `curl`, `setpriv`, `sudo`, `flock` and `getent` on `PATH`. The admin page's tests (`test/Admin.test.js`) pass stand-ins for `systemctl`, `journalctl`, the health check and the host's numbers to `createAdmin`, so they run on Windows too.
+- `node:test` only. Static checks run anywhere; the engine is tested through its command line against a throwaway server (`test/support/FakeServer.js`): a root folder, git repos standing in for GitHub, and stand-ins for `systemctl`, `caddy`, `curl`, `setpriv`, `sudo`, `flock`, `getent` and the commands that make and delete accounts and keys on `PATH`. The admin page's tests (`test/Admin.test.js`) pass stand-ins for `systemctl`, `journalctl`, the health check and the host's numbers to `createAdmin`, so they run on Windows too.
 - The server repo's deploy runs these tests on the VPS before installing anything, so a red test stops a broken engine going live.
 
 ## Git

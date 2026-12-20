@@ -14,7 +14,7 @@ const UTC_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
 /** Unit names from `units`: a letter or digit first, so none can be read as an option. */
 const UNIT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9@._-]{0,200}$/;
 const TRIGGERS = ['timer', 'hand', 'admin'];
-const ACTIONS = ['deploy', 'rollback', 'restart'];
+const ACTIONS = ['deploy', 'rollback', 'restart', 'park'];
 
 /**
  * @typedef {object} Snapshot
@@ -24,6 +24,8 @@ const ACTIONS = ['deploy', 'rollback', 'restart'];
  * @property {string | null} branch
  * @property {number | null} port
  * @property {string | null} healthPath
+ * @property {boolean} isStatic no service: Caddy serves its files (host.md H24)
+ * @property {string | null} parked when it was parked (host.md H23), or null
  * @property {number | null} waiting
  * @property {string | null} hold
  * @property {string | null} failed
@@ -34,7 +36,7 @@ const ACTIONS = ['deploy', 'rollback', 'restart'];
  * @typedef {object} HistoryEntry
  * @property {string} start ISO 8601, UTC
  * @property {'timer' | 'hand' | 'admin'} trigger
- * @property {'deploy' | 'rollback' | 'restart'} action
+ * @property {'deploy' | 'rollback' | 'restart' | 'park'} action
  * @property {string} from
  * @property {string} to
  * @property {'ok' | 'failed'} result
@@ -122,6 +124,8 @@ export function parseSnapshot(text) {
     port: number('PORT', 1, 65535),
     // Only a plain path: it goes into a request line.
     healthPath: /^\/[\x21-\x7e]{0,500}$/.test(healthPath) ? healthPath : null,
+    isStatic: values.get('STATIC') === '1',
+    parked: UTC_TIME.test(values.get('PARKED') ?? '') ? /** @type {string} */ (values.get('PARKED')) : null,
     waiting: number('WAITING', 0, Number.MAX_SAFE_INTEGER),
     hold: hash('HOLD'),
     failed: hash('FAILED'),

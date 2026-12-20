@@ -7,6 +7,7 @@ host/cbvps-setup usr/local/bin/cbvps-setup 755
 engine/deploy.sh usr/local/lib/cbvps/deploy.sh 755
 engine/deploy usr/local/bin/deploy 755
 engine/add-site usr/local/bin/add-site 755
+engine/remove-site usr/local/bin/remove-site 755
 engine/cbvps-deploy.service etc/systemd/system/cbvps-deploy.service 644
 engine/cbvps-deploy.timer etc/systemd/system/cbvps-deploy.timer 644
 engine/cbvps-admin.service etc/systemd/system/cbvps-admin.service 644

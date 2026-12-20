@@ -12,6 +12,8 @@ import { fileURLToPath } from 'node:url';
 export const REPO = fileURLToPath(new URL('../../', import.meta.url));
 export const ENGINE = join(REPO, 'engine', 'deploy.sh');
 export const ADD_SITE = join(REPO, 'engine', 'add-site');
+/** The start of a git SSH address that leads to the fake GitHub: `${FAKE_GITHUB}<name>.git`. */
+export const FAKE_GITHUB = 'git@github.test:fake/';
 
 // Each stand-in writes one line to the log per call, so tests can see what the engine asked for.
 const STAND_INS = {
@@ -47,7 +49,23 @@ if [ -e "$CBVPS_TEST_STATE/lock-busy" ] && [ "$1" = -n ]; then exit 1; fi`,
   getent: `echo "getent $*" >>"$CBVPS_TEST_LOG"
 if [ "$1" = passwd ] && [ -e "$CBVPS_TEST_STATE/account-$2" ]; then echo "$2:x:999:999::/nonexistent:/usr/sbin/nologin"; else exit 2; fi`,
   useradd: `echo "useradd $*" >>"$CBVPS_TEST_LOG"`,
-  'ssh-keygen': `echo "ssh-keygen $*" >>"$CBVPS_TEST_LOG"`,
+  userdel: `echo "userdel $*" >>"$CBVPS_TEST_LOG"`,
+  // Makes a key pair where -f says, or with -l prints a fingerprint.
+  'ssh-keygen': `echo "ssh-keygen $*" >>"$CBVPS_TEST_LOG"
+file= list=
+while [ $# -gt 0 ]; do
+  [ "$1" = -f ] && file=$2
+  [ "$1" = -l ] && list=1
+  shift
+done
+if [ -n "$list" ]; then
+  echo "256 SHA256:stand-in (ED25519)"
+elif [ -n "$file" ]; then
+  echo "stand-in private key" >"$file"
+  echo "ssh-ed25519 AAAASTANDIN" >"$file.pub"
+fi`,
+  'ssh-keyscan': `echo "ssh-keyscan $*" >>"$CBVPS_TEST_LOG"
+echo "github.test ssh-ed25519 AAAASTANDIN"`,
 };
 
 /** @typedef {{ status: number | null, stdout: string, stderr: string, output: string, log: string[] }} Run */
@@ -166,6 +184,10 @@ export class FakeServer {
       GIT_AUTHOR_EMAIL: 'test@example.com',
       GIT_COMMITTER_NAME: 'Test',
       GIT_COMMITTER_EMAIL: 'test@example.com',
+      // add-site takes only SSH addresses: git reads this one from the fake GitHub's folder (FAKE_GITHUB).
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: `url.${slashes(join(this.base, 'origins'))}/.insteadOf`,
+      GIT_CONFIG_VALUE_0: FAKE_GITHUB,
     };
   }
 
@@ -214,20 +236,35 @@ export class FakeServer {
   /**
    * Makes a project as add-site would leave it: a repo on the fake GitHub with a deploy/ folder (host.md §3), cloned to
    * /srv/<name>, its env file and state folder, and its name in /etc/cbvps/sites.
+   * A static project (H24) has no port, no service and no hooks.
    * @param {string} name
-   * @param {{ port?: number, envPort?: number, files?: Record<string, string | null> }} [options]
+   * @param {{ port?: number, envPort?: number, files?: Record<string, string | null>, static?: boolean }} [options]
    */
-  addProject(name, { port = 3101, envPort = port, files = {} } = {}) {
-    const work = this.#newOrigin(name);
-    this.#writeFiles(work, { ...projectFiles(name, port), ...files });
-    this.git(work, 'add', '-A');
-    this.git(work, 'commit', '-q', '-m', 'First commit');
-    this.git(work, 'push', '-q', 'origin', 'master');
+  addProject(name, { port = 3101, envPort = port, files = {}, static: isStatic = false } = {}) {
+    this.addOrigin(name, { port, files, static: isStatic });
     this.git(this.base, 'clone', '-q', join(this.base, 'origins', `${name}.git`), this.at(`srv/${name}`));
-    this.write(`etc/${name}/env`, `PORT=${envPort}\nHOST=127.0.0.1\nGREETING=hello from the env file\n`);
+    this.write(`etc/${name}/env`, isStatic ? '' : `PORT=${envPort}\nHOST=127.0.0.1\nGREETING=hello from the env file\n`);
     mkdirSync(this.at(`var/lib/${name}/deploy`), { recursive: true });
     this.write('etc/cbvps/sites', `${this.read('etc/cbvps/sites')}${name}\n`);
     return this.head(name);
+  }
+
+  /**
+   * Makes only a project's repo on the fake GitHub, for add-site to clone from `${FAKE_GITHUB}<name>.git`.
+   * @param {string} name
+   * @param {{ port?: number, files?: Record<string, string | null>, static?: boolean }} [options]
+   */
+  addOrigin(name, { port = 3101, files = {}, static: isStatic = false } = {}) {
+    const work = this.#newOrigin(name);
+    this.#writeFiles(work, { ...(isStatic ? staticFiles(name) : projectFiles(name, port)), ...files });
+    this.git(work, 'add', '-A');
+    this.git(work, 'commit', '-q', '-m', 'First commit');
+    this.git(work, 'push', '-q', 'origin', 'master');
+  }
+
+  /** Installs this repo's engine where add-site runs it for a project's first deploy. */
+  installEngine() {
+    this.write('usr/local/lib/cbvps/deploy.sh', readFileSync(ENGINE, 'utf8'));
   }
 
   /**
@@ -326,5 +363,18 @@ function projectFiles(name, port) {
     'deploy/hooks/migrate': logHook('migrate'),
     [`deploy/files/etc/systemd/system/${name}.service`]: `[Service]\nExecStart=/usr/bin/node server.js\n\n[Install]\nWantedBy=multi-user.target\n`,
     [`deploy/files/etc/caddy/sites/${name}.caddy`]: `${name}.example.com {\n\timport common\n\treverse_proxy 127.0.0.1:${port}\n}\n`,
+  };
+}
+
+/**
+ * A static project (H24): no PORT or HEALTH_PATH, no service and no hooks; its Caddy site file serves public/.
+ * @param {string} name
+ * @returns {Record<string, string>}
+ */
+function staticFiles(name) {
+  return {
+    'deploy/site.conf': `NAME=${name}\nBRANCH=master\n`,
+    [`deploy/files/etc/caddy/sites/${name}.caddy`]: `${name}.example.com {\n\timport common\n\troot * /srv/${name}/public\n\tfile_server\n}\n`,
+    'public/Index.html': '<!DOCTYPE html>\n<title>Static</title>\n',
   };
 }
