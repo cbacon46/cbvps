@@ -185,7 +185,7 @@ render_caddyfile() {
   if [[ $ENVIRONMENT == staging ]]; then
     robots=$'\n\theader {\n\t\tX-Robots-Tag "noindex, nofollow"\n\t\tdefer\n\t}'
   fi
-  if [[ $CERTS == internal ]]; then certs=$'\n\tlocal_certs'; fi
+  if [[ $CERTS == internal ]]; then certs=$'\n\tlocal_certs\n\tskip_install_trust'; fi
   cat <<CADDY
 # Written by cbvps from /etc/cbvps/host.conf (docs/host.md H7). Changes made here are lost.
 {

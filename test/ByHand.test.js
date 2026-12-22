@@ -200,7 +200,7 @@ test('--restart restarts the service and checks it, and nothing else', { skip },
   const first = server.addProject('alpha');
   const run = server.deploy('alpha', '--restart');
   assert.equal(run.status, 0, run.output);
-  assert.deepEqual(run.log.filter((line) => /^(systemctl|curl|hook)/.test(line)), ['systemctl restart alpha.service', 'curl http://127.0.0.1:3101/healthz']);
+  assert.deepEqual(run.log.filter((line) => /^(systemctl|curl|hook)/.test(line)), ['systemctl reset-failed --quiet alpha.service', 'systemctl restart alpha.service', 'curl http://127.0.0.1:3101/healthz']);
   assert.equal(server.history('alpha').at(-1)?.action, 'restart');
   server.healthFails(true);
   assert.equal(server.deploy('alpha', '--restart').status, 1);

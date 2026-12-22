@@ -2,6 +2,8 @@
 # `cbvps` (host.md H18), installed as /usr/local/bin/cbvps: everything there is to do on the server, in one command.
 # Most of it is the engine's; `cbvps help` lists it.
 set -euo pipefail
+# Whatever the caller's is: what this makes for others to read must be readable, and nothing writable by them.
+umask 022
 
 LIB=${CBVPS_ROOT:-}/usr/local/lib/cbvps/lib
 for part in remove common status project migrate server; do
@@ -127,11 +129,9 @@ logs() {
 }
 
 admin_link() {
-  read_host_conf "$HOST_CONF" || exit 1
-  if [[ $ADMIN_ACCESS != web ]]; then refuse 'The admin page is only reached through SSH on this server (ADMIN_ACCESS=ssh in host.conf).'; fi
   if ! setup_done; then refuse 'Run sudo cbvps-setup first.'; fi
-  exec setpriv --reuid="$ADMIN_ACCOUNT" --regid="$ADMIN_ACCOUNT" --init-groups --reset-env -- \
-    node "$SERVER_DIR/admin/EnrollLink.js" "https://admin.$DOMAIN"
+  # It drops to the admin page's own account before it writes anything.
+  exec node "$SERVER_DIR/admin/EnrollLink.js"
 }
 
 test_alert() {

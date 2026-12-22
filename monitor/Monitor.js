@@ -40,6 +40,8 @@ import { clearRecord, countCheck, healthTarget, keepRecord } from './Project.js'
 
 const HOUR = 3600;
 const CERTIFICATE_DAYS = 14;
+/** A new site has no certificate for a while: its page needn't say so for an hour after it has one. */
+const CERTIFICATE_RETRY = 5 * 60;
 const DISK_FULL = 0.9;
 const DISK_FINE = 0.85;
 const BACKUP_MAX_AGE = 50 * HOUR;
@@ -71,7 +73,7 @@ async function readConfig({ credentials }) {
 }
 
 /**
- * A host's certificate, asked for at most once an hour.
+ * A host's certificate, asked for once an hour, or every five minutes while that fails.
  * @param {Monitor} monitor
  * @param {string} host
  * @param {Certificate | null | undefined} last
@@ -79,7 +81,8 @@ async function readConfig({ credentials }) {
  * @returns {Promise<Certificate>}
  */
 async function checkCertificate(monitor, host, last, now) {
-  if (last?.host === host && now - last.checked >= 0 && now - last.checked < HOUR) return last;
+  const wait = last?.error ? CERTIFICATE_RETRY : HOUR;
+  if (last?.host === host && now - last.checked >= 0 && now - last.checked < wait) return last;
   return { host, ...await monitor.certificate(host), checked: now };
 }
 

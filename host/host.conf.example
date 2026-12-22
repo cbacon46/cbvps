@@ -1,0 +1,36 @@
+# This server's settings (docs/host.md §2). They live in /etc/cbvps/host.conf on the server and never in a repo. Copy
+# this, fill in the first three, and give it to setup: cbvps-setup --config <file> (docs/install.md).
+# After changing /etc/cbvps/host.conf, run: sudo cbvps setup
+
+# The account that signs in over SSH and uses sudo. Setup makes it, with root's SSH keys, when it doesn't exist.
+ADMIN_USER=me
+# The projects are subdomains of this: shop.example.org
+DOMAIN=example.org
+# Where Let's Encrypt writes about certificates.
+CERT_EMAIL=me@example.org
+
+# staging: hidden from search engines, and new commits deploy by themselves.
+# production: neither, and it needs BACKUP_TARGET and ALERT_URL.
+ENVIRONMENT=staging
+# Which versions of cbvps it installs. stable: signed releases. edge: every commit on master, as it lands.
+# v2.0.0: that version and no other.
+CHANNEL=stable
+
+# web: the admin page is at https://admin.<DOMAIN>, signed in to with a passkey, and through SSH.
+# ssh: through SSH only (npm run admin).
+ADMIN_ACCESS=web
+# A page at https://<DOMAIN> with a card for each project: yes or no. Left out: yes on staging, no on production.
+# LANDING_PAGE=yes
+
+# An address alerts are posted to when a site goes down, a deploy or backup fails, a certificate nears its end or the
+# disk fills: an ntfy topic, or a Slack or Discord webhook. Anyone who has it can post there.
+# ALERT_URL=https://ntfy.sh/some-long-random-topic
+# An address asked for every minute, for a service that tells you when the asking stops, such as healthchecks.io.
+# HEARTBEAT_URL=https://hc-ping.com/...
+
+# Where backups go, encrypted, every night: a restic repository on another machine. What it needs to sign in goes in
+# /etc/cbvps/backup.env, next to the RESTIC_PASSWORD setup writes there (docs/install.md §4).
+# BACKUP_TARGET=s3:https://s3.example.org/my-bucket
+
+# internal: certificates from Caddy itself, which browsers don't trust, for a server without a public name.
+# CERTS=internal

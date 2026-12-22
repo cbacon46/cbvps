@@ -5,6 +5,8 @@
 # Git and the hooks run as each project's account; only installing files, systemctl and reloading Caddy run as root.
 # What each part does is at the top of its file in lib/.
 set -euo pipefail
+# Whatever the caller's is: what this makes for others to read must be readable, and nothing writable by them.
+umask 022
 
 SELF=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/${BASH_SOURCE[0]##*/}
 for part in remove common render status project migrate server requests backup; do
