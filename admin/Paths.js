@@ -1,11 +1,11 @@
 // @ts-check
-// Every absolute path the admin reads or writes, under a root folder (admin.md §3: CBVPS_ROOT in the engine and in
-// the admin), so the tests and the preview never touch the real /etc or /var. On the server the root is empty.
+// Every absolute path the admin reads or writes, under a root folder (formats.md: CBVPS_ROOT in the engine and in the
+// admin), so the tests and the preview never touch the real /etc or /var. On the server the root is empty.
 import { join } from 'node:path';
 
-/** Project names, as the engine checks them (host.md, admin.md §2). */
+/** Project names, as the engine checks them (host.md H19). */
 export const NAME_PATTERN = /^[a-z][a-z0-9-]*$/;
-/** The server repo's own row (admin.md A13). */
+/** cbvps itself: the server's own page (admin.md A13). */
 export const SERVER_NAME = 'cbvps';
 
 /**
@@ -20,12 +20,19 @@ export function makePaths(root) {
     sites: at('/etc/cbvps/sites'),
     rebootRequired: at('/run/reboot-required'),
     spool: at('/var/spool/cbvps-admin'),
-    statusRoot: at('/var/lib/cbvps/status'),
+    /** What cbvps-monitor measured about the server itself (formats.md §4). */
+    monitorServer: at('/var/lib/cbvps-monitor/server.json'),
+    /** The passkeys and the one-time link (admin.md §3): the page's own folder, 700. */
+    access: at('/var/lib/cbvps-admin'),
     /**
      * Only for a name already checked against NAME_PATTERN.
      * @param {string} name
      */
     status: (name) => at(`/var/lib/cbvps/status/${name}`),
+    /** @param {string} name */
+    monitor: (name) => at(`/var/lib/cbvps-monitor/${name}.json`),
+    /** @param {string} name */
+    logs: (name) => at(`/var/log/cbvps/${name}`),
     /** @param {string} name */
     request: (name) => at(`/var/spool/cbvps-admin/${name}`),
   };

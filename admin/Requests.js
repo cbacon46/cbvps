@@ -1,5 +1,5 @@
 // @ts-check
-// Request files (admin.md A5, A12, §3.3): to act, the admin writes one line into /var/spool/cbvps-admin/<name>, and
+// Request files (admin.md A5, A12, formats.md §3): to act, the admin writes one line into /var/spool/cbvps-admin/<name>, and
 // the engine's request handler, as root, checks it and runs the engine. The file is written under a name starting
 // with a dot (which the path unit and the handler ignore), then linked to its real name, so it appears whole, at once,
 // and only if no request for the project is waiting: "already exists" means "already queued".
@@ -8,14 +8,22 @@ import { link, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 /**
- * The line for each action, as the handler matches it exactly. The commit is checked before it gets here.
- * @param {'redeploy' | 'restart' | 'rollback' | 'deploy'} action
- * @param {string} [commit] 40 lowercase hex, for a rollback
+ * @typedef {'deploy' | 'redeploy' | 'restart' | 'rollback' | 'park' | 'auto-update' | 'backup'} Action
  */
-export function requestContent(action, commit) {
+
+/**
+ * The line for each action, as the handler matches it exactly. The value is checked before it gets here, and again.
+ * @param {Action} action
+ * @param {string | null} [value] 40 lowercase hex for a rollback, `on` or `off` for auto update
+ */
+export function requestContent(action, value) {
   if (action === 'rollback') {
-    if (!commit || !/^[0-9a-f]{40}$/.test(commit)) throw new Error('A rollback needs a full commit hash.');
-    return `rollback ${commit}\n`;
+    if (!value || !/^[0-9a-f]{40}$/.test(value)) throw new Error('A rollback needs a full commit hash.');
+    return `rollback ${value}\n`;
+  }
+  if (action === 'auto-update') {
+    if (value !== 'on' && value !== 'off') throw new Error('Auto update is on or off.');
+    return `auto-update ${value}\n`;
   }
   return `${action}\n`;
 }

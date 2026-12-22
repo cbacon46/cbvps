@@ -1,32 +1,34 @@
 // @ts-check
-// What the admin asks the server itself, live on each page load (admin.md A6, A8, A18): service state from systemd,
-// the health check, logs from the journal, and the host's numbers. Commands run through a runner that takes an
-// argument array and never a shell, with a timeout, so the tests and the preview can put stand-ins in its place.
+// What the admin asks the server itself (admin.md A6, A18): logs from the journal and from a deploy's log file, and, when
+// the monitor has nothing recent to say, service state from systemd, the health check and the host's numbers. Commands
+// run through a runner that takes an argument array and never a shell, with a timeout, so the tests and the preview
+// can put stand-ins in its place.
 import { execFile } from 'node:child_process';
 import { request } from 'node:http';
 import { existsSync } from 'node:fs';
-import { statfs } from 'node:fs/promises';
+import { open, readdir, statfs } from 'node:fs/promises';
 import { freemem, loadavg, totalmem, uptime } from 'node:os';
+import { join } from 'node:path';
+import { LOG_PATTERN } from './Status.js';
 
 /**
  * @typedef {{ ok: boolean, stdout: string, error: string }} RunResult
  * @typedef {(command: string, args: string[], timeoutMs: number) => Promise<RunResult>} Runner
  * @typedef {{ ok: boolean, detail: string }} Health
  * @typedef {(port: number, path: string) => Promise<Health>} HealthCheck
- * @typedef {{ load: string, active: string, sub: string, since: number | null, sinceText: string, error: string }} ServiceState
  * @typedef {object} HostNumbers
  * @property {{ total: number, free: number } | null} disk bytes
  * @property {{ total: number, free: number } | null} memory bytes; free is what is available
  * @property {number[] | null} load 1, 5 and 15 minutes
  * @property {number | null} uptime seconds
  * @property {boolean | null} rebootPending
- * @property {number | null} timerLastRun ms since the epoch
- * @property {string} timerText what systemd said, when it isn't a time
  */
 
 const COMMAND_TIMEOUT = 5000;
 const JOURNAL_TIMEOUT = 15000;
 const HEALTH_TIMEOUT = 2000;
+/** The end of a deploy's log is what matters; more than this isn't put in a page. */
+const LOG_BYTES = 512 * 1024;
 
 /**
  * Runs commands with execFile: an argument array, no shell, a timeout, and room for 2000 log lines.
@@ -81,79 +83,91 @@ function parseShow(text) {
 }
 
 /**
- * A unit's state and since when (A8). The unit name comes from a checked project name, or the units file.
+ * A unit's state, as the monitor would have it (formats.md §4). The unit name comes from a checked project name.
  * @param {Runner} run
  * @param {string} unit
- * @returns {Promise<ServiceState>}
+ * @returns {Promise<import('./Monitor.js').Service | null>} null when systemd didn't say
  */
 export async function serviceState(run, unit) {
   const result = await run(
     'systemctl',
-    ['show', unit, '--property=LoadState,ActiveState,SubState,StateChangeTimestamp', '--timestamp=unix', '--no-pager'],
+    ['show', unit, '--property=ActiveState,SubState,StateChangeTimestamp,NRestarts,MemoryCurrent', '--timestamp=unix', '--no-pager'],
     COMMAND_TIMEOUT,
   );
-  if (!result.ok) return { load: '', active: '', sub: '', since: null, sinceText: '', error: result.error };
+  if (!result.ok) return null;
   const values = parseShow(result.stdout);
-  const sinceText = values.StateChangeTimestamp ?? '';
+  if (!values.ActiveState) return null;
+  /** @param {string | undefined} value systemd prints `[not set]` or 2^64-1 for a number it doesn't have */
+  const number = (value) => (value && /^\d{1,15}$/.test(value) ? Number(value) : null);
   return {
-    load: values.LoadState ?? '',
-    active: values.ActiveState ?? '',
+    active: values.ActiveState,
     sub: values.SubState ?? '',
-    since: sinceText ? parseTimestamp(sinceText) : null,
-    sinceText,
-    error: '',
+    since: values.StateChangeTimestamp ? parseTimestamp(values.StateChangeTimestamp) : null,
+    restarts: number(values.NRestarts),
+    memory: number(values.MemoryCurrent),
+    cpu: null,
   };
 }
 
 /**
- * The deploy timer's last run (A8).
- * @param {Runner} run
- * @returns {Promise<{ at: number | null, text: string }>}
- */
-export async function timerLastRun(run) {
-  const result = await run(
-    'systemctl',
-    ['show', 'cbvps-deploy.timer', '--property=LastTriggerUSec', '--timestamp=unix', '--no-pager'],
-    COMMAND_TIMEOUT,
-  );
-  if (!result.ok) return { at: null, text: 'unknown' };
-  const text = parseShow(result.stdout).LastTriggerUSec ?? '';
-  const at = text && text !== 'n/a' ? parseTimestamp(text) : null;
-  return { at, text: text || 'never' };
-}
-
-/**
- * The last lines of a unit's log (A18). `lines` is one of the three sizes, `unit` one of the project's units.
+ * The last lines of a unit's log (A18). `unit` is one of the project's units, `lines` one of the page's own sizes.
  * @param {Runner} run
  * @param {string} unit
  * @param {number} lines
+ * @param {'short-iso' | 'cat'} [output] `cat` is the text alone
  */
-export function unitLog(run, unit, lines) {
-  return run('journalctl', ['-u', unit, '-n', String(lines), '--no-pager', '-o', 'short-iso'], JOURNAL_TIMEOUT);
+export function unitLog(run, unit, lines, output = 'short-iso') {
+  return run('journalctl', ['-u', unit, '-n', String(lines), '--no-pager', '-o', output], JOURNAL_TIMEOUT);
 }
 
 /**
- * The deploy journal for one history entry (§3.4): deploys run one at a time under the lock, so its start time and
- * its seconds pick out exactly its lines.
- * @param {Runner} run
- * @param {number} startMs
- * @param {number} seconds
+ * A deploy's log (formats.md §2), the end of it when it is long: `cut` says so. Null when it can't be read.
+ * @param {import('./Paths.js').Paths} paths
+ * @param {string} name already checked
+ * @param {string} file from the history
+ * @param {number} [lineCount] only the last lines
+ * @returns {Promise<{ text: string, cut: boolean } | null>}
  */
-export function deployLog(run, startMs, seconds) {
-  const since = Math.floor(startMs / 1000);
-  return run(
-    'journalctl',
-    [
-      '-u', 'cbvps-deploy', '-u', 'cbvps-admin-run',
-      '--since', `@${since}`, '--until', `@${since + seconds + 1}`,
-      '--no-pager', '-o', 'short-iso',
-    ],
-    JOURNAL_TIMEOUT,
-  );
+export async function deployLog(paths, name, file, lineCount) {
+  if (!LOG_PATTERN.test(file)) return null;
+  let handle;
+  try {
+    handle = await open(join(paths.logs(name), file), 'r');
+    const { size } = await handle.stat();
+    const length = Math.min(size, LOG_BYTES);
+    const { buffer, bytesRead } = await handle.read(Buffer.alloc(length), 0, length, size - length);
+    // Colours and cursor movements are for terminals.
+    let lines = buffer.toString('utf8', 0, bytesRead).replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '').trimEnd().split('\n');
+    let cut = size > length;
+    if (cut) lines = lines.slice(1);
+    if (lineCount && lines.length > lineCount) {
+      lines = lines.slice(-lineCount);
+      cut = true;
+    }
+    return { text: lines.join('\n'), cut };
+  } catch {
+    return null;
+  } finally {
+    await handle?.close();
+  }
 }
 
 /**
- * GET http://127.0.0.1:PORT+HEALTH_PATH: a 200 is healthy, as for the engine (host.md §3).
+ * The log of the deploy that is running: the newest file that isn't older than its start.
+ * @param {import('./Paths.js').Paths} paths
+ * @param {string} name already checked
+ * @param {string} start the running marker's, 2026-12-19T10:00:00Z
+ * @returns {Promise<string | null>}
+ */
+export async function runningLog(paths, name, start) {
+  const from = start.replaceAll(/[-:]/g, '');
+  if (!/^\d{8}T\d{6}Z$/.test(from)) return null;
+  const files = await readdir(paths.logs(name)).catch(() => /** @type {string[]} */ ([]));
+  return files.filter((file) => LOG_PATTERN.test(file) && file.slice(0, 16) >= from).sort().at(-1) ?? null;
+}
+
+/**
+ * GET http://127.0.0.1:PORT+HEALTH_PATH: a 200 is healthy, as for the engine (formats.md §4).
  * @type {HealthCheck}
  */
 export function realHealthCheck(port, path) {
@@ -179,12 +193,11 @@ export function realHealthCheck(port, path) {
 }
 
 /**
- * The host section's numbers (A8). Each is null when it can't be read; none stops the page.
+ * The server's numbers (A8), read now. Each is null when it can't be read; none stops the page.
  * @param {import('./Paths.js').Paths} paths
- * @param {Runner} run
  * @returns {Promise<HostNumbers>}
  */
-export async function realHostNumbers(paths, run) {
+export async function realHostNumbers(paths) {
   /** @type {HostNumbers['disk']} */
   let disk = null;
   try {
@@ -193,7 +206,6 @@ export async function realHostNumbers(paths, run) {
   } catch {
     disk = null;
   }
-  const timer = await timerLastRun(run);
   const isWindows = process.platform === 'win32';
   return {
     disk,
@@ -202,7 +214,5 @@ export async function realHostNumbers(paths, run) {
     load: isWindows ? null : loadavg(),
     uptime: uptime(),
     rebootPending: existsSync(paths.rebootRequired),
-    timerLastRun: timer.at,
-    timerText: timer.text,
   };
 }

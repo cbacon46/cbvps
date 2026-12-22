@@ -1,0 +1,57 @@
+# The admin page on the web (docs/admin.md A23, §3): the same code as cbvps-admin.service, on a Unix socket Caddy
+# opens, at https://admin.<DOMAIN>, where everything but the sign-in page needs a passkey. A service of its own, so
+# what answers the internet isn't what answers the tunnel. cbvps's own deploy installs this in /etc/systemd/system and
+# turns it on while ADMIN_ACCESS=web.
+# Output: journalctl -u cbvps-admin-web: who signed in, and with which device
+[Unit]
+Description=The admin page for the web, on /run/cbvps-web/web.sock
+
+[Service]
+User=cbvps-admin
+# The socket is this group's, and Caddy's account is in it. Nobody is in cbvps-admin for Caddy's sake: that group opens
+# the tunnel's socket, which asks for no passkey.
+Group=cbvps-web
+# To read every unit's log, and the deploys' logs.
+SupplementaryGroups=systemd-journal cbvps-admin
+ExecStart=/usr/bin/node /srv/cbvps/admin/Server.js --web /run/cbvps-web/web.sock
+RuntimeDirectory=cbvps-web
+RuntimeDirectoryMode=0750
+# /var/lib/cbvps-admin: the passkeys, shared with cbvps-admin.service (admin.md §3.4).
+StateDirectory=cbvps-admin
+StateDirectoryMode=0700
+UMask=0007
+Restart=on-failure
+RestartSec=5s
+# It answers the internet: what a flood can take is bounded.
+MemoryMax=256M
+TasksMax=64
+
+# No privilege (A4). It needs only: the system D-Bus (systemctl show), the journal, HTTP to 127.0.0.1 (the health
+# check), /proc, and reading /srv/cbvps, /etc/cbvps/sites, /var/lib/cbvps/status, /var/lib/cbvps-monitor,
+# /var/log/cbvps and /run/reboot-required.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ReadWritePaths=/var/spool/cbvps-admin
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# Nothing outside the server: the health check is the only request it makes.
+IPAddressDeny=any
+IPAddressAllow=localhost
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RemoveIPC=yes
+
+[Install]
+WantedBy=multi-user.target

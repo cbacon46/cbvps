@@ -116,7 +116,8 @@ function one(/** @type {Map<string, string[]>} */ settings, /** @type {string} *
   return values[0];
 }
 
-const ADMIN_UNITS = ['engine/cbvps-admin.service', 'engine/cbvps-admin-run.path', 'engine/cbvps-admin-run.service'];
+const PAGE_UNITS = ['engine/cbvps-admin.service', 'engine/cbvps-admin-web.service'];
+const ADMIN_UNITS = [...PAGE_UNITS, 'engine/cbvps-admin-run.path', 'engine/cbvps-admin-run.service'];
 
 test('the admin page runs unprivileged, on a socket only its group can open (admin.md A2–A4)', () => {
   const unit = unitSettings('engine/cbvps-admin.service');
@@ -135,15 +136,30 @@ test('the admin page runs unprivileged, on a socket only its group can open (adm
   assert.equal(one(unit, 'Install.WantedBy'), 'multi-user.target');
 });
 
-test('the admin page is locked down, and can write only to the spool folder (A4)', () => {
-  const unit = unitSettings('engine/cbvps-admin.service');
+test('the admin page on the web is the same account on a socket of its own, for Caddy (admin.md A23)', () => {
+  const unit = unitSettings('engine/cbvps-admin-web.service');
+  assert.equal(one(unit, 'Service.User'), 'cbvps-admin');
+  assert.equal(one(unit, 'Service.Group'), 'cbvps-web', 'Caddy is in this group, and never in cbvps-admin, whose socket asks for no passkey');
+  assert.deepEqual(one(unit, 'Service.SupplementaryGroups').split(' ').sort(), ['cbvps-admin', 'systemd-journal']);
+  assert.equal(one(unit, 'Service.ExecStart'), '/usr/bin/node /srv/cbvps/admin/Server.js --web /run/cbvps-web/web.sock');
+  assert.equal(one(unit, 'Service.RuntimeDirectory'), 'cbvps-web');
+  assert.equal(one(unit, 'Service.RuntimeDirectoryMode'), '0750');
+  assert.equal(one(unit, 'Service.UMask'), '0007');
+  assert.match(one(unit, 'Service.MemoryMax'), /^\d+M$/, 'it answers the internet');
+  assert.match(one(unit, 'Service.TasksMax'), /^\d+$/);
+});
+
+for (const file of PAGE_UNITS) test(`${file} is locked down, and can write only the spool folder and its passkeys (A4)`, () => {
+  const unit = unitSettings(file);
   assert.equal(one(unit, 'Service.NoNewPrivileges'), 'yes');
   assert.equal(one(unit, 'Service.ProtectSystem'), 'strict');
   assert.equal(one(unit, 'Service.ProtectHome'), 'yes');
   assert.equal(one(unit, 'Service.PrivateTmp'), 'yes');
   assert.equal(one(unit, 'Service.ReadWritePaths'), '/var/spool/cbvps-admin');
-  for (const key of ['ReadWriteDirectories', 'StateDirectory', 'CacheDirectory', 'LogsDirectory', 'BindPaths']) {
-    assert.ok(!unit.has(`Service.${key}`), `no ${key}: the spool folder is its only writable path`);
+  assert.equal(one(unit, 'Service.StateDirectory'), 'cbvps-admin');
+  assert.equal(one(unit, 'Service.StateDirectoryMode'), '0700', 'the passkeys are its own');
+  for (const key of ['ReadWriteDirectories', 'CacheDirectory', 'LogsDirectory', 'BindPaths']) {
+    assert.ok(!unit.has(`Service.${key}`), `no ${key}: nothing else is writable`);
   }
   // What it still needs: D-Bus (systemctl show) over AF_UNIX, the health check on 127.0.0.1, and Node's JIT.
   const families = unit.get('Service.RestrictAddressFamilies') ?? [];

@@ -130,7 +130,7 @@ test('a request file the admin writes is accepted by the engine\'s request handl
 
   const actions = [
     { body: 'action=restart', name: 'alpha', expect: { action: 'restart', result: 'ok' } },
-    { body: `action=rollback&commit=${first}`, name: 'alpha', expect: { action: 'rollback', result: 'ok', to: first } },
+    { body: `action=rollback&value=${first}`, name: 'alpha', expect: { action: 'rollback', result: 'ok', to: first } },
     { body: 'action=redeploy', name: 'alpha', expect: { action: 'redeploy', result: 'ok', to: first } },
     { body: 'action=deploy', name: 'alpha', expect: { action: 'deploy', result: 'ok' } },
     { body: 'action=deploy', name: 'cbvps', expect: { action: 'deploy', result: 'ok' } },
