@@ -83,7 +83,7 @@ find_target() {
           newest=$tag
           break
         fi
-      done < <(git_s tag --list 'v*' --sort=-version:refname)
+      done < <(git_s tag --list 'v*' --sort=-version:refname | head -n 50)
     fi
     if [[ -n $newest ]]; then
       SERVER_TARGET=$(git_s rev-parse "refs/tags/$newest^{commit}")
@@ -117,6 +117,17 @@ server_step() {
     mkdir -p "$SERVER_STATE"
     chmod 700 "$STATE_ROOT" "$SERVER_STATE"
     trap server_on_exit EXIT
+    # A lock of git's: an old one was left by a git that was killed. A new one may be held, so the timer waits.
+    local left
+    for left in index HEAD config packed-refs; do
+      left=$SERVER_DIR/.git/$left.lock
+      if [[ ! -e $left ]]; then continue; fi
+      if [[ -z $(find "$left" -mmin +2) ]]; then
+        if [[ $mode == auto ]]; then return 0; fi
+        refuse "Another git is at work in ${SERVER_DIR#"$ROOT"}, or was cut off just now. Try again in a few minutes."
+      fi
+      remove_path "$left"
+    done
     server_settle
   fi
   previous=$(git_s rev-parse HEAD)
@@ -145,6 +156,8 @@ server_step() {
     if [[ -z $SERVER_TARGET || $(auto_update "$NAME") == off || -f $SERVER_STATE/hold ]]; then return 0; fi
     if [[ $SERVER_TARGET == "$(marker "$SERVER_STATE/failed")" ]]; then return 0; fi
   elif [[ -z $SERVER_TARGET ]]; then
+    # Asked for without a version, so a hold ends (H18), though there is nothing newer yet.
+    if [[ $mode == manual && -z $wanted && -f $SERVER_STATE/hold ]]; then remove_path "$SERVER_STATE/hold"; fi
     say "$(installed_version) is the newest on the $CHANNEL channel."
     return 0
   fi
@@ -193,7 +206,9 @@ install_version() {
   local source destination mode rel
   local -a new=() old=()
   begin_install "$SERVER_STATE/replaced"
-  echo "$1" >"$SERVER_STATE/pending"
+  echo "$1" >"$SERVER_STATE/pending.new"
+  on_disk "$SERVER_STATE/pending.new"
+  mv -f "$SERVER_STATE/pending.new" "$SERVER_STATE/pending"
   SERVER_PUT_BACK=$1
   mapfile -t old < <(git_s show "$1:engine/files" 2>/dev/null | listed_files | cut -d' ' -f2)
   git_s checkout --quiet --force --detach "$SERVER_TARGET"
@@ -240,7 +255,9 @@ server_settle() {
   warn 'The last upgrade was cut off; putting everything back first.'
   SAVED=$SERVER_STATE/replaced
   restore_install
-  git_s checkout --quiet --force --detach "$(marker "$SERVER_STATE/pending")"
+  local to
+  to=$(marker "$SERVER_STATE/pending")
+  if [[ $to =~ $COMMIT_PATTERN ]]; then git_s checkout --quiet --force --detach "$to"; fi
   remove_path "$SERVER_STATE/pending"
 }
 

@@ -3,7 +3,7 @@
 // throwaway server (FakeServer.js). Linux only.
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { ENGINE, FakeServer, REPO } from './support/FakeServer.js';
@@ -58,7 +58,8 @@ test('the timer writes the Caddyfile and the server\'s sites from host.conf, and
   assert.match(server.read('etc/caddy/Caddyfile'), /email me@example\.org\n[\s\S]*X-Robots-Tag "noindex, nofollow"[\s\S]*import \/etc\/caddy\/sites\/\*\.caddy/);
   assert.match(server.read('etc/caddy/sites/cbvps.caddy'), /^example\.org \{[\s\S]*^www\.example\.org \{/m);
   assert.match(server.read('etc/caddy/sites/cbvps-admin.caddy'), /^admin\.example\.org \{[\s\S]*reverse_proxy unix\/\/run\/cbvps-web\/web\.sock/m);
-  assert.ok(run.log.includes('systemctl reload-or-restart caddy'));
+  assert.match(server.read('etc/caddy/Caddyfile'), /^\tadmin unix\/\/run\/caddy\/admin\.sock$/m, 'no project can reach Caddy\'s API');
+  assert.ok(run.log.includes('systemctl restart caddy'), 'its API moves, which a reload can\'t do');
   const again = server.deploy('--auto');
   assert.equal(again.output, '');
   assert.ok(!again.log.some((line) => /^(caddy|systemctl)/.test(line)), again.log.join('\n'));
@@ -77,11 +78,13 @@ test('changing ADMIN_ACCESS takes the admin page off the web, and until setup ha
   server.addServerRepo();
   server.deploy('--auto');
   server.hostConf({ ADMIN_ACCESS: 'ssh' });
-  server.deploy('--auto');
+  const run = server.deploy('--auto');
   assert.ok(!server.exists('etc/caddy/sites/cbvps-admin.caddy'));
+  assert.ok(run.log.includes('systemctl reload-or-restart caddy'), 'an ordinary change is a reload');
   server.hostConf();
   server.write('etc/cbvps/setup-version', '1\n');
   server.deploy('--auto');
+  assert.doesNotMatch(server.read('etc/caddy/Caddyfile'), /admin unix/, 'setup makes the folder of its socket');
   assert.ok(!server.exists('etc/caddy/sites/cbvps-admin.caddy'));
   assert.equal(server.snapshot('cbvps').SETUP_NEEDED, '1');
 });
@@ -220,6 +223,27 @@ test('going to an older version by hand holds it there, until an upgrade without
   assert.equal(server.snapshot('cbvps').LATEST, 'v1.1.0');
   server.deploy('cbvps');
   assert.equal(server.snapshot('cbvps').VERSION, 'v1.1.0');
+  // Held on the newest there is: letting go of it counts though nothing is installed.
+  server.deploy('cbvps', 'v1.1.0');
+  server.deploy('cbvps');
+  server.commit('cbvps', { a: '2\n' });
+  server.tagVersion('v1.2.0', 'signer');
+  server.deploy('--auto');
+  assert.equal(server.snapshot('cbvps').VERSION, 'v1.2.0');
+});
+
+test('what a power cut leaves behind doesn\'t stop upgrades', { skip }, () => {
+  server.addServerRepo();
+  server.deploy('--auto');
+  const second = server.commit('cbvps', { a: '1\n' });
+  server.write('srv/cbvps/.git/index.lock', '');
+  server.write('var/lib/cbvps/state/cbvps/pending', '');
+  server.deploy('--auto');
+  assert.notEqual(server.serverHead(), second, 'a git that is running holds it for a moment');
+  const old = new Date(Date.now() - 600_000);
+  utimesSync(server.at('srv/cbvps/.git/index.lock'), old, old);
+  const run = server.deploy('--auto');
+  assert.equal(server.serverHead(), second, run.output);
 });
 
 // ---- Moving a v1 server over ---------------------------------------------------------------------------------------

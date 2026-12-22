@@ -35,6 +35,8 @@ HOSTNAME_PATTERN='^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?
 REPO_PATTERN='^([A-Za-z0-9._-]+@[A-Za-z0-9.-]+:|ssh://[A-Za-z0-9]|https://[A-Za-z0-9]|/)[A-Za-z0-9._/:@~+-]+$'
 # Raised when a new version needs cbvps-setup run again (H11): new accounts, folders or packages.
 SETUP_VERSION=2
+# The line in the Caddyfile that puts Caddy's API on a socket only Caddy opens (H7).
+CADDY_API=$'\tadmin unix//run/caddy/admin.sock'
 FIRST_PORT=3001
 HEALTH_TRIES=20
 # How long a fetch may take, in seconds: one that hangs would hold up every project after it (H16).
@@ -174,7 +176,12 @@ read_project_conf() {
   for key in REPO BRANCH PORT HOSTS PRIVATE_USER PRIVATE_HASH; do printf -v "$key" '%s' "$(conf_value "$text" "$key")"; done
   if [[ ! $REPO =~ $REPO_PATTERN ]]; then refuse "${PROJECT_CONF#"$ROOT"} needs REPO, a git address."; fi
   if [[ ! $BRANCH =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]]; then refuse "${PROJECT_CONF#"$ROOT"} needs BRANCH."; fi
-  if [[ ! $PORT =~ ^[0-9]{4,5}$ ]] || ((PORT < 1024 || PORT > 65535)); then refuse "${PROJECT_CONF#"$ROOT"} needs PORT, from 1024 to 65535."; fi
+  # Up to 32767, since the kernel hands out the ports above that, and a project may listen on those (listen_limits).
+  if [[ ! $PORT =~ ^[1-9][0-9]{3,4}$ ]] || ((PORT < 1024 || PORT > 32767)); then refuse "${PROJECT_CONF#"$ROOT"} needs PORT, from 1024 to 32767."; fi
+  local other
+  for other in $(grep -lx -- "PORT=$PORT" "$PROJECTS_DIR"/*.conf 2>/dev/null || true); do
+    if [[ $other != "$PROJECT_CONF" ]]; then refuse "${PROJECT_CONF#"$ROOT"} and ${other#"$ROOT"} both say PORT=$PORT. Give one of them another."; fi
+  done
   local host
   for host in $HOSTS; do
     if [[ ! $host =~ $HOSTNAME_PATTERN ]]; then refuse "${PROJECT_CONF#"$ROOT"}: \"$host\" in HOSTS isn't a host name."; fi
@@ -229,10 +236,35 @@ marker() {
 # Runs a command as the project's account, with none of root's environment (setpriv, not sudo: it logs nothing, so the
 # timer's checks every minute leave nothing in the journal). HOME is a folder the account can write, for package caches.
 # The deploy lock is closed to it (take_lock).
-as_account() {
-  setpriv --reuid="$NAME" --regid="$NAME" --init-groups --reset-env -- env HOME="$CACHE" "$@" 9>&-
+as_account() { as_account_for 300 "$@"; }
+
+# The same, for so many seconds at most. root does the timing: what runs as the account, its app could stop.
+as_account_for() {
+  local seconds=$1
+  shift
+  timeout --kill-after=5 "$seconds" setpriv --reuid="$NAME" --regid="$NAME" --init-groups --reset-env -- env HOME="$CACHE" "$@" 9>&-
 }
-git_p() { as_account git --git-dir="$REPO_DIR" "$@"; }
+
+# Git on the project's clone. Its home is root's folder, not the one hooks write to: a config left there could have git
+# run a program outside a hook's limits (in_project).
+git_p() { as_account env HOME="$DIR" git --git-dir="$REPO_DIR" "$@"; }
+
+# What the kernel must have on the disk before the next step counts on it, after a power cut too.
+#   the arguments of sync
+on_disk() {
+  if [[ -n $ROOT ]]; then return 0; fi
+  sync "$@"
+}
+
+# What deploy/app.conf or .env.example said in the release that is running, as git had it: a copy only root can write.
+# The files in the release itself passed through the project's hooks, which can put a link or a pipe in their place.
+#   $1 the project, $2 app.conf or env.example
+running_file() {
+  local release
+  release=$(readlink "$ROOT/srv/$1/current" 2>/dev/null || true)
+  release=${release##*/}
+  if [[ $release =~ $RELEASE_PATTERN ]]; then cat "$STATE_ROOT/$1/release/$release/$2" 2>/dev/null || true; fi
+}
 
 # Sets an owner. Under CBVPS_ROOT the accounts don't exist, so the tests leave owners as they are.
 #   $1 owner:group, then the paths
@@ -293,18 +325,23 @@ save_one() {
   if [[ -e $ROOT/$1 ]]; then
     mkdir -p "$(dirname "$SAVED/files/$1")"
     cp -p "$ROOT/$1" "$SAVED/files/$1"
+    on_disk "$SAVED/files/$1"
   fi
   echo "$1" >>"$SAVED/changed"
+  on_disk "$SAVED/changed"
   CHANGED+=("$1")
 }
 
 # Installs one file when it differs, through a new file and a rename, so a script that is replaced while it runs keeps
-# reading its old copy. $1 the source, $2 its path from /, $3 the mode.
+# reading its old copy. $1 the source, $2 its path from /, $3 the mode, $4 the group that may read it, for a file not
+# everyone may.
 install_one() {
-  if cmp -s "$1" "$ROOT/$2"; then return 0; fi
+  if cmp -s "$1" "$ROOT/$2" && [[ $(stat -c %a "$ROOT/$2") == "$3" ]]; then return 0; fi
   save_one "$2"
   mkdir -p "$(dirname "$ROOT/$2")"
   install -m "$3" "${OWNER[@]}" "$1" "$ROOT/$2.cbvps-new"
+  if [[ -n ${4:-} ]]; then own "root:$4" "$ROOT/$2.cbvps-new"; fi
+  on_disk "$ROOT/$2.cbvps-new"
   mv -f "$ROOT/$2.cbvps-new" "$ROOT/$2"
   echo "   Installed /$2"
 }
@@ -379,11 +416,20 @@ caddy_valid() {
   return 1
 }
 
+# Reloads Caddy. A reload goes through its API, at the address the new file names, so when that address changes only a
+# restart works.
+reload_caddy() {
+  local wanted= has=
+  if grep -qxF -- "$CADDY_API" "$CADDYFILE"; then wanted=1; fi
+  if [[ -e $ROOT/run/caddy/admin.sock ]]; then has=1; fi
+  if [[ $wanted == "$has" ]]; then systemctl reload-or-restart caddy; else systemctl restart caddy; fi
+}
+
 # Reloads what the changed files need: systemd for units, Caddy for its files, journald for its settings.
 reload_for() {
   local list
   list=$(printf '%s\n' "$@")
   if grep -q '^etc/systemd/system/' <<<"$list"; then systemctl daemon-reload || return 1; fi
-  if grep -q '^etc/caddy/' <<<"$list"; then systemctl reload-or-restart caddy || return 1; fi
+  if grep -q '^etc/caddy/' <<<"$list"; then reload_caddy || return 1; fi
   if grep -q '^etc/systemd/journald.conf.d/' <<<"$list"; then systemctl restart systemd-journald || return 1; fi
 }

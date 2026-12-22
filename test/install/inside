@@ -100,6 +100,10 @@ createServer((request, response) => {
   if (request.url === '/add') writeFileSync(data, 'kept');
   let stored = ''; try { stored = readFileSync(data, 'utf8'); } catch {}
   let escaped = 'no'; try { writeFileSync(__dirname + '/x', ''); escaped = 'yes'; } catch {}
+  if (request.url === '/port') {
+    const other = createServer().on('error', (error) => response.end(`other-port=${error.code}`));
+    return other.listen(3999, '127.0.0.1', () => { other.close(); response.end('other-port=yes'); });
+  }
   let secrets = 'no'; try { readFileSync('/etc/cbvps/host.conf'); secrets = 'yes'; } catch {}
   response.end(`version 1 greeting=${process.env.GREETING} data=${stored} wrote-code=${escaped} read-secrets=${secrets} uid=${process.getuid()}`);
 }).listen(process.env.PORT, process.env.HOST);
@@ -107,7 +111,13 @@ JS
   printf '%s\n' NAME=demo TITLE=Demo 'DESCRIPTION=A <small> app' 'START=node server.js' \
     'JOB_TICK=*-*-* 04:00:00 | touch /var/lib/demo/ticked' >/root/work/demo/deploy/app.conf
   echo 'GREETING=' >/root/work/demo/.env.example
-  echo 'node --check server.js' >/root/work/demo/deploy/hooks/test
+  # What a hook must and mustn't be able to do, and something left running after it.
+  cat >/root/work/demo/deploy/hooks/test <<'SH'
+node --check server.js
+listen() { node -e 'require("net").createServer().on("error", (e) => { console.log(e.code); }).listen(+process.argv[1], "127.0.0.1", function () { console.log("yes"); this.close(); })' "$1"; }
+{ echo "any-port=$(listen 0) other-port=$(listen 3998) clone=$(ls /srv/demo/repo 2>/dev/null | wc -l) home=$HOME"; } >"$DATA_DIR/hook"
+(trap '' HUP; exec -a left-by-a-hook sleep 1000) >/dev/null 2>&1 &
+SH
   commit demo 'First'
   printf '%s\n' NAME=page TITLE=Page >/root/work/page/deploy/app.conf
   mkdir /root/work/page/public
@@ -168,6 +178,19 @@ a_project() {
   check 'it can'\''t change its code' says 'wrote-code=no' page demo.$DOMAIN/
   check 'it can'\''t read the server'\''s secrets' says 'read-secrets=no' page demo.$DOMAIN/
   check 'it keeps its data' says 'data=kept' page demo.$DOMAIN/add
+  # systemd limits ports through cgroup v2, which Ubuntu 24.04 has and a container on an older host hasn't.
+  if [[ $(stat -fc %T /sys/fs/cgroup) == cgroup2fs ]]; then
+    check 'it can'\''t listen on another project'\''s port' says 'other-port=EPERM' page demo.$DOMAIN/port
+    check 'nor can its hooks' says 'other-port=EPERM' cat /var/lib/demo/hook
+  else
+    echo '  NOT CHECKED: that a project can listen on its own port only. This host has no cgroup v2.'
+  fi
+  check 'a hook can listen on a free port' says 'any-port=yes' cat /var/lib/demo/hook
+  check 'they don'\''t see the clone' says 'clone=0' cat /var/lib/demo/hook
+  check 'and nothing they started is left' not pgrep -f left-by-a-hook
+  check 'it can'\''t reach Caddy'\''s API on a port' not curl -s --max-time 5 http://localhost:2019/config/
+  check 'or on its socket' not setpriv --reuid=demo --regid=demo --clear-groups curl -s --unix-socket /run/caddy/admin.sock http://localhost/config/
+  check 'and Caddy has one' test -S /run/caddy/admin.sock
   check 'it listens on this machine only' says '127.0.0.1:3001' ss -Hltn
   check 'its job is scheduled' systemctl is-active --quiet demo.job-tick.timer
   check 'its job runs' systemctl start demo.job-tick.service
@@ -175,6 +198,7 @@ a_project() {
   check 'it is on the landing page' says 'A &lt;small&gt; app' page $DOMAIN/
   check 'a password can be asked for' bash -c "printf 'secret1\nsecret1\n' | cbvps settings demo --password me && cbvps deploy demo --current"
   check 'and is' is_status 401 demo.$DOMAIN/
+  check 'its hash is not everyone'\''s to read' not setpriv --reuid=nobody --regid=nogroup --clear-groups cat /etc/caddy/sites/demo.caddy
   check 'and taken off again' bash -c 'cbvps settings demo --no-password && cbvps deploy demo --current'
   check 'and is off' is_status 200 demo.$DOMAIN/
 }

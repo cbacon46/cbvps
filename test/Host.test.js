@@ -211,6 +211,7 @@ test('Caddy is never in the group that opens the tunnel\'s socket (admin.md A23)
   const setup = read('host/cbvps-setup');
   assert.deepEqual([...setup.matchAll(/join_group caddy (\S+)/g)].map((match) => match[1]), ['"$WEB_GROUP"']);
   assert.match(setup, /^WEB_GROUP=cbvps-web$/m);
+  assert.match(setup, /^RuntimeDirectory=caddy\nRuntimeDirectoryMode=0700"/m, 'the folder of Caddy\'s API (host.md H7)');
 });
 
 test('the manifest installs every server file in host/ and engine/, as it is (H12)', () => {

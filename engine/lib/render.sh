@@ -134,12 +134,17 @@ ProtectClock=yes
 ProtectHostname=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 RestrictNamespaces=yes
+$(listen_limits)
 RestrictRealtime=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
 SystemCallArchitectures=native
 UNIT
 }
+
+# Of the ports projects have, it can listen on its own only: another project's would get it that project's visitors, while
+# that one restarts or is parked. Ports above 32767 are the kernel's to hand out, for tests and the like.
+listen_limits() { printf '%s\n' "SocketBindAllow=tcp:$PORT" 'SocketBindDeny=tcp:1-32767'; }
 
 render_project_site() {
   local first=${HOSTS%% *} others=
@@ -179,17 +184,20 @@ render_server() {
 }
 
 render_caddyfile() {
-  local robots= certs=
+  local robots= certs= admin=
   # Every staging site stays out of search engines (H7), through the header alone: a crawler that robots.txt turns away
   # never sees it. Deferred, so an app's own header can't replace it.
   if [[ $ENVIRONMENT == staging ]]; then
     robots=$'\n\theader {\n\t\tX-Robots-Tag "noindex, nofollow"\n\t\tdefer\n\t}'
   fi
+  # Caddy's own API can rewrite every site, and asks for no password. By default it is on a port that every account here
+  # reaches, projects too; this socket is in a folder only Caddy opens, which setup makes (H7).
+  if setup_done; then admin=$'\n'$CADDY_API; fi
   if [[ $CERTS == internal ]]; then certs=$'\n\tlocal_certs\n\tskip_install_trust'; fi
   cat <<CADDY
 # Written by cbvps from /etc/cbvps/host.conf (docs/host.md H7). Changes made here are lost.
 {
-	email $CERT_EMAIL$certs
+	email $CERT_EMAIL$certs$admin
 	# No access logs at all (H6), including requests for a host no site serves.
 	log default {
 		exclude http.log.access
@@ -251,7 +259,10 @@ admin.$DOMAIN {
 		X-Robots-Tag "noindex, nofollow"
 		defer
 	}
-	reverse_proxy unix//run/cbvps-web/web.sock
+	reverse_proxy unix//run/cbvps-web/web.sock {
+		# A body that never finishes waits here, not in one of the page's connections.
+		request_buffers 64KB
+	}
 }
 CADDY
 }
@@ -264,7 +275,7 @@ html_text() {
 render_landing_page() {
   local name conf title description host shown cards=
   for name in $(site_names 2>/dev/null); do
-    conf=$(cat "$ROOT/srv/$name/current/deploy/app.conf" 2>/dev/null || true)
+    conf=$(running_file "$name" app.conf)
     if [[ -z $conf || -f $STATE_ROOT/$name/parked || $(conf_value "$conf" LISTED) == no ]]; then continue; fi
     title=$(conf_value "$conf" TITLE)
     description=$(conf_value "$conf" DESCRIPTION)

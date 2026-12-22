@@ -72,7 +72,7 @@ docs/
 - Links to the page's own files are relative (`css/Site.css`), so it also opens straight from disk.
 
 ## Testing
-- `node:test` only. Static checks run anywhere; the engine is tested through its command line against a throwaway server (`test/support/FakeServer.js`): a root folder, git repos standing in for GitHub, and stand-ins for `systemctl`, `caddy`, `curl`, `restic`, `setpriv`, `sudo`, `flock`, `getent` and the commands that make and delete accounts and keys on `PATH`. The admin page's tests (`test/Admin.test.js`) pass stand-ins for `systemctl`, `journalctl`, the health check and the host's numbers to `createAdmin`, so they run on Windows too.
+- `node:test` only. Static checks run anywhere; the engine is tested through its command line against a throwaway server (`test/support/FakeServer.js`): a root folder, git repos standing in for GitHub, and stand-ins for `systemctl`, `systemd-run`, `caddy`, `curl`, `restic`, `setpriv`, `sudo`, `flock`, `getent` and the commands that make and delete accounts and keys on `PATH`. The admin page's tests (`test/Admin.test.js`) pass stand-ins for `systemctl`, `journalctl`, the health check and the host's numbers to `createAdmin`, so they run on Windows too.
 - Servers don't run the tests: CI does, on every push, and only a commit it passed is tagged as a version (docs/releasing.md). Before installing a version, a server checks that its engine works there (`--self-check`) and goes back if it doesn't.
 
 ## Git

@@ -18,11 +18,14 @@ remove_path() {
 #   $1 the path
 may_remove() {
   local path=$1 inside
-  if [[ $path != /* || $path == *//* || $path == */ || $path == *$'\n'* || $path =~ /\.\.?(/|$) ]]; then return 1; fi
+  if [[ $path != /* || $path == *//* || $path == */ || $path =~ /\.\.?(/|$) ]]; then return 1; fi
+  # Nothing of cbvps's has a new line in its name; what the admin account leaves in the spool folder may.
+  if [[ $path == *$'\n'* && $path != "$ROOT"/var/spool/cbvps-admin/* ]]; then return 1; fi
   if [[ $path =~ ^/tmp/cbvps\.[A-Za-z0-9]+$ ]]; then return 0; fi
   if [[ -n $ROOT && $path != "$ROOT"/* ]]; then return 1; fi
   inside=${path#"$ROOT"}
-  if [[ $inside == /srv/cbvps/* ]]; then return 1; fi
+  # Of cbvps's own clone, only the locks a git that was killed left.
+  if [[ $inside == /srv/cbvps/* ]]; then [[ $inside =~ ^/srv/cbvps/\.git/(index|HEAD|config|packed-refs)\.lock$ ]]; return; fi
   # Inside a project's folder, or one of cbvps's.
   if [[ $inside =~ ^/(srv/[^/]+|var/lib/cbvps/(state|status|restore)|var/cache/cbvps|var/log/cbvps|var/spool/cbvps-admin|etc/cbvps/projects)/.+$ ]]; then return 0; fi
   # A file the engine or an upgrade of it installs, or the note add-site keeps while it works.

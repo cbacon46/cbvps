@@ -145,6 +145,9 @@ test('a request that is a link, or not the admin account\'s, is dropped without 
   mkdirSync(server.at('var/spool/cbvps-admin/alpha/sub'), { recursive: true });
   server.deployWith(admin, '--requests');
   assert.ok(!server.exists('var/spool/cbvps-admin/alpha'), 'a folder goes too');
+  server.write('var/spool/cbvps-admin/a\nb', 'deploy\n');
+  assert.equal(server.deployWith(admin, '--requests').status, 0);
+  assert.ok(!server.exists('var/spool/cbvps-admin/a\nb'), 'and a name that is made to get in the way of the rest');
 });
 
 // ---- The lock, signals and time ------------------------------------------------------------------------------------
@@ -240,7 +243,7 @@ test('something a hook leaves running holds up neither this deploy nor the next'
 
 test('fetching is given up on after a while, and never asks for a password', () => {
   const script = readFileSync(join(ENGINE, '..', 'lib', 'project.sh'), 'utf8');
-  assert.match(script, /GIT_TERMINAL_PROMPT=0 timeout "\$FETCH_TIMEOUT" git/);
+  assert.match(script, /as_account_for "\$FETCH_TIMEOUT" env [^\n]*GIT_TERMINAL_PROMPT=0 git [^\n]* fetch/);
 });
 
 // ---- Deleting ------------------------------------------------------------------------------------------------------
@@ -258,7 +261,7 @@ test('the engine may delete only what is cbvps\'s own', { skip }, () => {
   const no = ['', '/', '/etc', '/srv', '/srv/', '/var', '/var/lib', '/srv/beta', '/etc/beta', '/srv/cbvps', '/srv/cbvps/.git', '/etc/cbvps',
     '/etc/cbvps/host.conf', '/etc/passwd', '/etc/caddy', '/etc/caddy/sites', '/etc/systemd/system', '/var/lib/cbvps', '/var/lib/cbvps/state',
     '/srv/alpha/../beta', '/srv/alpha/..', '/srv/./alpha', '/srv//alpha', '/srv/alpha/', '/usr/bin/env', '/usr/local/bin', '/root', '/root/x', '/home/me',
-    'srv/alpha', '/tmp', '/tmp/other', '/tmp/cbvps.a/b'];
+    'srv/alpha', '/tmp', '/tmp/other', '/tmp/cbvps.a/b', '/srv/alpha/x\ny'];
   for (const root of ['', server.root]) {
     assert.deepEqual(ask('alpha', root, yes.map((path) => root + path)), yes.map(() => 'yes'), `root "${root}"`);
     const answers = ask('alpha', root, no.map((path) => root + path));

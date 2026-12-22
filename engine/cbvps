@@ -156,7 +156,7 @@ doctor() {
   if setup_done; then good 'setup has run for this version'; else bad 'this version needs setup run again: sudo cbvps-setup'; fi
   if bash "$ENGINE" --self-check >/dev/null; then good "the engine, $(installed_version)"; else bad 'the engine (above)'; fi
   if caddy_valid; then good 'the Caddy config'; else bad 'the Caddy config (above)'; fi
-  for unit in caddy.service cbvps-deploy.timer $(server_units); do
+  for unit in caddy.service $(server_units); do
     if [[ $unit != caddy.service ]] && { ! grep -q '^\[Install\]' "$ROOT/etc/systemd/system/$unit" 2>/dev/null || ! unit_wanted "$unit"; }; then
       continue
     fi

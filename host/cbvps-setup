@@ -111,6 +111,10 @@ check_admin_user() {
     home=$(getent passwd "$ADMIN_USER" | cut -d: -f6)
     groups=" $(id -nG "$ADMIN_USER") "
     if [[ $groups != *' sudo '* ]]; then problem "$ADMIN_USER isn't in the sudo group: usermod -aG sudo $ADMIN_USER"; fi
+    # Root sign-in is about to go too, and sudo asks for a password this account may not have.
+    if [[ $(passwd -S "$ADMIN_USER" 2>/dev/null | cut -d' ' -f2) != P ]] && ! sudo -l -U "$ADMIN_USER" 2>/dev/null | grep 'NOPASSWD: ALL' >/dev/null; then
+      problem "$ADMIN_USER has no password, so it couldn't use sudo. Give it one: passwd $ADMIN_USER"
+    fi
     if [[ -z $(plain_keys "$home/.ssh/authorized_keys") ]]; then
       problem "$ADMIN_USER has no SSH key in $home/.ssh/authorized_keys, and setup turns password sign-in off (H3)."
     fi
@@ -291,7 +295,7 @@ admin_user() {
 
 packages() {
   # openssl and the rest of Ubuntu's own are there; these may not be on a minimal image.
-  apt_install ca-certificates curl gnupg git openssh-server sudo ufw fail2ban unattended-upgrades restic
+  apt_install ca-certificates curl gnupg git iproute2 openssh-server sudo ufw fail2ban unattended-upgrades restic
 }
 
 # H3: key-only sign-in, no root sign-in. preflight made sure the admin account has a key.
@@ -410,6 +414,11 @@ caddy_server() {
     apt_get install caddy
   fi
   folder /etc/caddy/sites root:root 755
+  # The folder of the socket Caddy's API is on (H7): only Caddy can open it.
+  if put /etc/systemd/system/caddy.service.d/cbvps.conf "# Written by cbvps-setup (docs/host.md H7).
+[Service]
+RuntimeDirectory=caddy
+RuntimeDirectoryMode=0700"; then systemctl daemon-reload; fi
   systemctl enable --quiet caddy
 }
 
