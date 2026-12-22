@@ -8,6 +8,8 @@
 # Safe to run again: when a run stops partway (the key wasn't on GitHub yet, say), the same command carries on from
 # where it stopped. /etc/<name>/add-site holds the arguments until the project is on the list.
 set -euo pipefail
+# Whatever the caller's is: what this makes for others to read must be readable, and nothing writable by them.
+umask 022
 
 LIB=${CBVPS_ROOT:-}/usr/local/lib/cbvps/lib
 for part in remove common project migrate; do

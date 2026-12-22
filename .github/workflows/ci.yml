@@ -1,0 +1,39 @@
+# Every push and pull request: the tests, a check of the shell scripts, and an install on a real server (a container).
+# A server on the stable channel installs a version without running its tests again (docs/host.md H31), so a version is
+# tagged only on a commit this passed (docs/releasing.md).
+name: CI
+on:
+  push:
+    branches: [master, 'release/**']
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, node: 24 }
+          - { os: ubuntu-24.04, node: 26 }
+          - { os: windows-latest, node: 26 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm test
+  shell:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck -x -S warning install.sh host/cbvps-setup engine/deploy.sh engine/lib/*.sh engine/cbvps engine/add-site engine/deploy engine/remove-site test/install/run test/install/inside
+  install:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: test/install/run

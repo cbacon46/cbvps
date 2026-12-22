@@ -8,6 +8,8 @@
 # (H3); the firewall (H4); updates (H5); Node, Caddy and restic; cbvps's own accounts and folders; and then the engine,
 # which installs and turns on the rest (H12).
 set -euo pipefail
+# Whatever the caller's is: what this makes for others to read must be readable, and nothing writable by them.
+umask 022
 
 REPO=/srv/cbvps
 # The Node LTS line (H5). Raising it is a deliberate change.
@@ -296,7 +298,7 @@ packages() {
 ssh_sign_in() {
   local effective
   # sshd -T needs this folder, and with socket activation it isn't there until someone signs in.
-  mkdir -p /run/sshd
+  install -d -m 755 /run/sshd
   effective=$(sshd -T)
   SSH_PORTS=$(ssh_ports "$effective")
   if grep -qx 'passwordauthentication no' <<<"$effective" && grep -qx 'kbdinteractiveauthentication no' <<<"$effective" &&

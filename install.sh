@@ -4,6 +4,8 @@
 # Without --config it asks for what it needs. It only gets a copy of cbvps, at the version the config's CHANNEL says,
 # and hands over to host/cbvps-setup, which checks the server before changing anything.
 set -euo pipefail
+# Whatever the caller's is: what this makes for others to read must be readable, and nothing writable by them.
+umask 022
 
 REPO_URL=${CBVPS_REPO:-https://github.com/cbacon46/cbvps.git}
 DIR=/srv/cbvps

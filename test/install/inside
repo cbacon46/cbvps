@@ -53,15 +53,15 @@ within() {
     sleep 0.5
   done
 }
-# A page through Caddy, on its own certificate.
-page() { curl -skS --max-time 10 --resolve "*:443:127.0.0.1" "https://$1"; }
+# A page through Caddy, on its own certificate, after any redirect.
+page() { curl -skSL --max-time 10 --resolve "*:443:127.0.0.1" "https://$1"; }
 status_of() { curl -sk --max-time 10 -o /dev/null -w '%{http_code}' --resolve '*:443:127.0.0.1' "https://$1"; }
 is_status() { [[ $(status_of "$2") == "$1" ]]; }
 
 trouble() {
   echo '---- What the server says' >&2
   systemctl --failed --no-pager >&2 || true
-  journalctl --no-pager -n 60 -p notice >&2 || true
+  journalctl --no-pager -n 60 -p notice _TRANSPORT=stdout + _TRANSPORT=syslog + _TRANSPORT=journal >&2 || true
 }
 
 commit() {
@@ -124,8 +124,10 @@ installing() {
   check 'and nothing was changed' not test -e /etc/cbvps
   check '--check changes nothing' bash /srv/cbvps/host/cbvps-setup --config /root/host.conf --check
   check 'nor did that' not id owner
-  # Piped, as `curl | bash` is.
+  # Piped, as `curl | bash` is, and with a mask that would hide everything from everyone.
+  umask 077
   CBVPS_REPO=$ORIGINS/cbvps.git bash -s -- --config /root/host.conf </root/install.sh
+  umask 022
 }
 
 the_server() {
@@ -217,6 +219,7 @@ monitoring() {
   systemctl stop demo.service
   systemctl start cbvps-monitor.service
   systemctl start cbvps-monitor.service
+  check 'it can read its settings' not says "can't be read" journalctl -u cbvps-monitor --since -1min
   check 'and down' says '"up":false' cat /var/lib/cbvps-monitor/demo.json
   systemctl start demo.service
 }
@@ -241,10 +244,10 @@ the_timer() {
   step 'The timers, by themselves'
   sed -i 's/a static page/a newer page/' /root/work/page/public/index.html
   commit page 'Newer'
-  check 'a push is live within a minute or so' within 90 says 'a newer page' page page.$DOMAIN/
   git clone -q $ORIGINS/cbvps.git /root/work/cbvps
   echo '# A new version' >>/root/work/cbvps/engine/remove-site
   commit cbvps 'A new version'
+  check 'a push is live within a minute or so' within 90 says 'a newer page' page page.$DOMAIN/
   check 'so is a new cbvps' within 90 grep -q 'A new version' /usr/local/bin/remove-site
 }
 

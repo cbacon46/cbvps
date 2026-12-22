@@ -2,6 +2,8 @@
 # `cbvps` (host.md H18), installed as /usr/local/bin/cbvps: everything there is to do on the server, in one command.
 # Most of it is the engine's; `cbvps help` lists it.
 set -euo pipefail
+# Whatever the caller's is: what this makes for others to read must be readable, and nothing writable by them.
+umask 022
 
 LIB=${CBVPS_ROOT:-}/usr/local/lib/cbvps/lib
 for part in remove common status project migrate server; do

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Installs cbvps on a throwaway Ubuntu 24.04 container and uses it, for real: systemd, Caddy, accounts, timers. Needs
 # Docker. CI runs it (.github/workflows/ci.yml); `npm test` doesn't.
+# KEEP=1 leaves the container there to look around in: docker exec -it <name> bash
 #   test/install/run [<image>]   <image>: one to use in place of the Dockerfile's, such as one with packages in it
 set -euo pipefail
 
@@ -13,9 +14,13 @@ main() {
     image=cbvps-install-test
     docker build --quiet --tag "$image" "$HERE"
   fi
-  trap 'docker rm --force "$CONTAINER" >/dev/null' EXIT
+  if [[ -n ${KEEP:-} ]]; then
+    trap 'echo "Left running: $CONTAINER"' EXIT
+  else
+    trap 'docker rm --force "$CONTAINER" >/dev/null' EXIT
+  fi
   docker run --detach --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp --name "$CONTAINER" "$image" >/dev/null
-  until docker exec "$CONTAINER" systemctl is-system-running 2>/dev/null | grep -qE 'running|degraded'; do
+  until [[ $(docker exec "$CONTAINER" systemctl is-system-running 2>/dev/null) =~ ^(running|degraded)$ ]]; do
     tries=$((tries + 1))
     if ((tries > 60)); then
       echo 'systemd did not start in the container.' >&2
@@ -23,10 +28,12 @@ main() {
     fi
     sleep 0.5
   done
+  # As on a real server, which a container isn't: services get their credentials (LoadCredential) through a mount.
+  docker exec "$CONTAINER" mount --make-rshared /
   # The commit that is checked out, as the repo it installs from.
   git -C "$HERE" bundle create --quiet - HEAD | docker exec --interactive "$CONTAINER" sh -c 'cat >/root/cbvps.bundle'
   docker cp --quiet "$HERE/inside" "$CONTAINER:/root/inside"
   docker exec "$CONTAINER" bash /root/inside
 }
 
-main "$@"
+main "$@"; exit $?

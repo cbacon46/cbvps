@@ -69,6 +69,13 @@ cannot() {
   refuse "$NEEDS"
 }
 
+# Starts the project's service again. systemd refuses the sixth start within ten seconds, and a rollback straight after
+# a release that crashed would be that one, so its count starts over.
+restart_service() {
+  systemctl reset-failed --quiet "$NAME.service" 2>/dev/null || true
+  systemctl restart "$NAME.service"
+}
+
 #   $1 the name, $2 the mode, $3 the commit, for a rollback
 deploy_project() {
   set_project "$1"
@@ -164,7 +171,7 @@ deploy_project() {
   if [[ -z $STATIC ]]; then
     STEP=restart
     say "Restarting"
-    systemctl restart "$NAME.service"
+    restart_service
     STEP=health
     if ! healthy; then
       refuse "The health check failed: $HEALTH_PATH didn't answer 200 on port $PORT. See: journalctl -u $NAME -n 50"
@@ -415,7 +422,7 @@ go_back() {
     NOTE=rolled-back
     if ! old_health; then
       warn "Back on the release before."
-    elif systemctl restart "$NAME.service" && healthy; then
+    elif restart_service && healthy; then
       warn "Back on the release before; its health check passed."
     else
       warn "Back on the release before, but it isn't healthy either. See: journalctl -u $NAME -n 50"
@@ -465,7 +472,7 @@ settle_pending() {
   read_app_conf "$(cat "$DIR/current/deploy/app.conf")"
   if [[ -z $STATIC ]]; then
     systemctl daemon-reload
-    systemctl restart "$NAME.service"
+    restart_service
     if ! healthy; then refuse "The new release isn't healthy."; fi
   fi
   systemctl reload-or-restart caddy
@@ -603,7 +610,7 @@ restart_project() {
   begin_action restart "$commit" "$commit"
   STEP=restart
   say "Restarting $NAME.service at ${commit:0:7}."
-  systemctl restart "$NAME.service"
+  restart_service
   STEP=health
   if ! healthy; then refuse "The health check failed after the restart. See: journalctl -u $NAME -n 50"; fi
   say "Restarted; the health check passed."
