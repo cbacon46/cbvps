@@ -1,0 +1,5 @@
+# Your servers, for `npm run admin` and `npm run promote` on this computer (docs/host.md H38). Copy this to servers.conf,
+# which git ignores. One per line, name=user@host: the ADMIN_USER and the DOMAIN of the server's host.conf, or its
+# address, or a Host of your ~/.ssh/config. The first is the one used when a command isn't told which.
+staging=me@staging.example.org
+production=me@example.org
