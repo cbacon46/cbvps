@@ -37,8 +37,15 @@ server_manual() {
 
 git_s() { git -C "$SERVER_DIR" "$@"; }
 
-# What is installed: v2.0.0, or v2.0.0-5-g1a2b3c4 five commits after it.
-installed_version() { git_s describe --tags --match 'v[0-9]*' --always HEAD 2>/dev/null || true; }
+# What is installed: the version whose signature was checked, or on edge v2.0.0-5-g1a2b3c4, five commits after one. Not
+# git's word alone: a commit can have other tags than the one that was checked.
+installed_version() {
+  if [[ -s $SERVER_STATE/version ]]; then
+    marker "$SERVER_STATE/version"
+    return
+  fi
+  git_s describe --tags --match 'v[0-9]*' --always HEAD 2>/dev/null || true
+}
 
 # The newer version the last check found (find_target), for the status folder.
 offered_version() { marker "$SERVER_STATE/offered"; }

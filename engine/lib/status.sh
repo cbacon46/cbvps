@@ -222,7 +222,7 @@ server_units() {
 # ---- `deploy` alone ------------------------------------------------------------------------------------------------
 
 list_status() {
-  local name
+  local name needs
   NAME=$SERVER_NAME
   if [[ -d $SERVER_DIR/.git ]]; then
     printf '%-14s %s\n' "$NAME" "$(git -C "$SERVER_DIR" log -1 --format='%h %s')"
@@ -242,12 +242,15 @@ list_status() {
     if [[ -n $commit && -d $REPO_DIR ]]; then
       printf '%-14s %s\n' "$name" "$(git_p log -1 --format='%h %s' "$commit" -- 2>/dev/null || echo "${commit:0:7}")"
     else
-      printf '%-14s %s\n' "$name" "${commit:0:7}${commit:-not deployed yet}"
+      local shown=${commit:0:7}
+      printf '%-14s %s\n' "$name" "${shown:-not deployed yet}"
     fi
     if [[ -f $STATE/parked ]]; then note "parked: \`deploy $name\` brings it back"; fi
     if [[ $(auto_update "$name") == off ]]; then note 'auto update is off'; fi
     if [[ -f $STATE/hold ]]; then note "on hold at $(cut -c1-7 "$STATE/hold"): \`deploy $name\` releases it"; fi
     if [[ -f $STATE/failed ]]; then note "failed: $(cut -c1-7 "$STATE/failed")"; fi
+    needs=$(sed -n 's/^NEEDS=//p' "$STATUS_ROOT/$name/snapshot" 2>/dev/null || true)
+    if [[ -n $needs ]]; then note "can't deploy: $needs"; fi
     last_entry
   done
 }

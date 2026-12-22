@@ -66,6 +66,7 @@ test('without deploy/app.conf nothing is deployed; the timer says so in the stat
   const run = server.deploy('--auto');
   assert.doesNotMatch(run.output, /app\.conf/);
   assert.match(server.snapshot('alpha').NEEDS, /has no deploy\/app\.conf/);
+  assert.match(server.deploy().stdout, /^alpha +not deployed yet\n +can't deploy: .*has no deploy\/app\.conf/m);
   assert.match(server.deploy('alpha').stderr, /has no deploy\/app\.conf/);
 });
 
