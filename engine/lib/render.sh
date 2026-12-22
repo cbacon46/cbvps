@@ -5,6 +5,9 @@
 
 # A command: no quotes, $, %, ; or backslash, which systemd or a shell would read as more than text.
 COMMAND_PATTERN='^[A-Za-z0-9][A-Za-z0-9 ._/=:@,+-]*$'
+# A setting the admin page may change, and one of its choices (H41): nothing an env file or a command line reads as more.
+SETTING_PATTERN='[A-Z][A-Z0-9_]{0,63}'
+CHOICE_PATTERN='[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,99}'
 # deploy/app.conf's values (projects.md §1), set by read_app_conf. Jobs: "<name>|<calendar>|<command>".
 TITLE= DESCRIPTION= LISTED= START= HEALTH_PATH= MEMORY= KEEP_BACKUPS= ROLLBACK_AFTER_MIGRATE= PRIVATE= PUBLIC= CSP= STATIC=
 JOBS=()
@@ -40,6 +43,7 @@ read_app_conf() {
         ;;
       CSP) check_value "$key" "$value" "^[A-Za-z0-9 ;:'*./_=+-]{1,1000}\$"; CSP=$value ;;
       JOB_*) read_job "$key" "$value" ;;
+      CHOICES_*) check_choices "$key" "$value" ;;
       *) refuse "deploy/app.conf: $key isn't a setting (docs/projects.md §1)." ;;
     esac
   done <<<"$text"
@@ -50,6 +54,14 @@ read_app_conf() {
 
 check_value() {
   if [[ ! $2 =~ $3 ]]; then refuse "deploy/app.conf: $1 can't be \"$2\" (docs/projects.md §1)."; fi
+}
+
+#   $1 CHOICES_<SETTING>, $2 the values, with spaces between them
+check_choices() {
+  if [[ ! ${1#CHOICES_} =~ ^$SETTING_PATTERN$ || $1 =~ ^CHOICES_(PORT|HOST|DATA_DIR)$ ]]; then
+    refuse "deploy/app.conf: $1 doesn't name a setting of the project's own (docs/projects.md §1)."
+  fi
+  check_value "$1" "$2" "^$CHOICE_PATTERN( +$CHOICE_PATTERN)*\$"
 }
 
 #   $1 JOB_<NAME>, $2 <calendar> | <command>

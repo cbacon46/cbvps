@@ -217,6 +217,14 @@ env_value() {
   echo "$value"
 }
 
+# The values an app.conf's text lets a setting have (H41), with one space between them; nothing when it offers none.
+#   $1 the text, $2 the setting
+setting_choices() {
+  local -a values=()
+  read -r -a values <<<"$(conf_value "$1" "CHOICES_$2")"
+  echo "${values[*]}"
+}
+
 # Whether a project, or cbvps, updates by itself (H33): its switch, or the environment's default.
 auto_update() {
   local switch

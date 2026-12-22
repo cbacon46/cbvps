@@ -25,6 +25,7 @@ main() {
     restart | park) one_name "$@"; exec bash "$ENGINE" "$1" "--$command" ;;
     remove) one_name "$@"; exec bash "$ENGINE" "$1" --remove ;;
     auto-update) exec bash "$ENGINE" "${1:-}" --auto-update "${2:-}" ;;
+    set) exec bash "$ENGINE" "${1:-}" --set "${@:2}" ;;
     add) exec bash "$ROOT/usr/local/bin/add-site" "$@" ;;
     upgrade) exec bash "$ENGINE" "$SERVER_NAME" "$@" ;;
     updates) exec bash "$ENGINE" --updates ;;
@@ -58,6 +59,7 @@ cbvps settings <name>                 show the server's settings for a project; 
   --hosts "<host> [<host> ...]"       its own host names; the others redirect to the first ("" for <name>.<domain>)
   --password <user>                   ask for a password on every page
   --no-password
+cbvps set <name> <NAME>=<value> ...   change its own settings, to choices its deploy/app.conf lists
 cbvps add <name> <git-url> [branch]   add a project
 cbvps remove <name>                   remove one, keeping a final copy of its data
 

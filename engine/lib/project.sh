@@ -18,7 +18,7 @@ HOOK_UNIT=cbvps-hook
 # A temporary folder with the rendered files.
 RENDERED=
 
-# `deploy <name> [commit | --current | --restart | --park | --remove | --auto-update on|off]`
+# `deploy <name> [commit | --current | --restart | --park | --remove | --auto-update on|off | --set <NAME>=<value> ...]`
 project_manual() {
   local name=$1 what=${2:-}
   if ! is_site "$name"; then
@@ -29,6 +29,13 @@ project_manual() {
     if [[ $# -ne 3 || ! $3 =~ ^(on|off)$ ]]; then usage; fi
     take_lock
     set_auto_update "$name" "$3"
+    return
+  fi
+  if [[ $what == --set ]]; then
+    if [[ $# -lt 3 ]]; then usage; fi
+    take_lock
+    settle "$name"
+    change_settings "$name" "${@:3}"
     return
   fi
   if [[ $# -gt 2 ]]; then usage; fi
@@ -531,7 +538,9 @@ on_exit() {
   # Every step here runs, even when one fails.
   set +e
   if [[ -n $RENDERED ]]; then remove_path "$RENDERED"; fi
-  if [[ $status -ne 0 && -f $STATE/pending && $ACTION != restart && $ACTION != park ]]; then
+  if [[ $ACTION == settings ]]; then
+    if [[ $status -ne 0 && -n $OLD_ENV ]]; then undo_settings; fi
+  elif [[ $status -ne 0 && -f $STATE/pending && $ACTION != restart && $ACTION != park ]]; then
     go_back
   elif [[ $status -ne 0 && $ACTION =~ ^(deploy|redeploy|rollback)$ && -n $WAS_RUNNING ]]; then
     warn "Nothing changed: ${FROM:0:7} is still running."
@@ -661,6 +670,96 @@ restart_project() {
   STEP=health
   if ! healthy; then refuse "The health check failed after the restart. See: journalctl -u $NAME -n 50"; fi
   say "Restarted; the health check passed."
+}
+
+# The env file as it was before change_settings wrote to it, and a dot, which keeps its last newlines.
+OLD_ENV=
+
+# `deploy <name> --set NAME=value ...` (H41): changes settings in the project's env file, each to one of the choices the
+# running release's app.conf lists, then restarts the service. When it isn't healthy with them, the old ones come back.
+#   $1 the name, then NAME=value
+change_settings() {
+  set_project "$1"
+  shift
+  MODE=settings
+  mkdir -p "$STATE"
+  trap on_exit EXIT
+  read_project_conf
+  local conf commit change key value text
+  PREVIOUS=$(current_release)
+  commit=${PREVIOUS%-*}
+  if [[ -z $PREVIOUS ]]; then refuse "Nothing is deployed yet."; fi
+  if [[ -f $STATE/parked ]]; then refuse "$NAME is parked. Bring it back with: deploy $NAME"; fi
+  conf=$(running_file "$NAME" app.conf)
+  for change in "$@"; do
+    key=${change%%=*} value=${change#*=}
+    # What was asked for isn't repeated: it may be a secret, typed in the wrong place.
+    if [[ ! $change =~ ^$SETTING_PATTERN=$CHOICE_PATTERN$ || " $(setting_choices "$conf" "$key") " != *" $value "* ]]; then
+      refuse "That isn't a choice deploy/app.conf offers (docs/projects.md §1). Any other setting: sudoedit /etc/$NAME/env, then: deploy $NAME --restart"
+    fi
+  done
+  begin_action settings "$commit" "$commit"
+  STEP=files
+  text=$(cat -- "$ENV_FILE" && echo .)
+  OLD_ENV=$text
+  text=${text%.}
+  text=${text%$'\n'}
+  for change in "$@"; do
+    text=$(with_setting "$text" "$change")
+    say "${change%%=*} is now ${change#*=}."
+  done
+  write_env_file "$text"$'\n'
+  if old_health; then
+    STEP=restart
+    restart_service
+    STEP=health
+    if ! healthy; then refuse "The health check failed with the new settings. See: journalctl -u $NAME -n 50"; fi
+    say "Restarted; the health check passed."
+  fi
+  OLD_ENV=
+}
+
+# Prints an env file's text with one setting changed where it is, or added at the end.
+#   $1 the text, without its last newline, $2 NAME=value
+with_setting() {
+  local line key=${2%%=*} written=
+  while IFS= read -r line; do
+    if [[ $line =~ ^[[:space:]]*$key= ]]; then
+      if [[ -z $written ]]; then printf '%s\n' "$2"; fi
+      written=1
+    else
+      printf '%s\n' "$line"
+    fi
+  done < <(printf '%s' "$1${1:+$'\n'}")
+  if [[ -z $written ]]; then printf '%s\n' "$2"; fi
+}
+
+# Replaces the env file at once, readable by the same accounts as before. One chain, since set -e is off in the exit trap:
+# a file that was only half written must never replace the real one.
+write_env_file() {
+  (umask 077 && printf '%s' "$1" >"$ENV_FILE.new") &&
+    own "root:$NAME" "$ENV_FILE.new" &&
+    chmod --reference="$ENV_FILE" "$ENV_FILE.new" &&
+    on_disk "$ENV_FILE.new" &&
+    mv -f "$ENV_FILE.new" "$ENV_FILE"
+}
+
+# From the exit trap: the change failed.
+undo_settings() {
+  if ! write_env_file "${OLD_ENV%.}"; then
+    warn "Putting the old settings back failed. See /etc/$NAME/env."
+    return 0
+  fi
+  if [[ $STEP == files ]]; then
+    warn "Nothing changed."
+    return 0
+  fi
+  NOTE=rolled-back
+  if restart_service && healthy; then
+    warn "Back on the settings from before; the health check passed."
+  else
+    warn "Back on the settings from before, but it isn't healthy either. See: journalctl -u $NAME -n 50"
+  fi
 }
 
 # `deploy <name> --park` (H23): stops the project and takes its files off the server. Its releases, data, settings and

@@ -102,11 +102,13 @@ export function badges(view) {
 /** @type {Record<string, string>} */
 export const RUNNING = {
   deploy: 'Deploying', redeploy: 'Redeploying', rollback: 'Rolling back', restart: 'Restarting', park: 'Parking', restore: 'Restoring',
+  settings: 'Changing settings',
   updates: 'Installing security updates',
 };
 /** @type {Record<string, string>} */
 export const NAMES = {
   deploy: 'Deploy', redeploy: 'Redeploy', rollback: 'Rollback', restart: 'Restart', park: 'Park', restore: 'Restore',
+  settings: 'Settings change',
 };
 
 /**
@@ -142,6 +144,9 @@ export function summary(views) {
  * @param {string} name
  */
 export function aftermath(entry, name) {
+  if (entry.action === 'settings') {
+    return entry.note === 'rolled-back' ? `${name} didn't pass its health check with the new settings, so it went back to the ones from before by itself.` : 'Its settings are as they were.';
+  }
   if (entry.note === 'rolled-back') return `The new release didn't pass its health check, so ${name} went back to the one before by itself.`;
   if (entry.note === 'kept') return `The new release didn't pass its health check and is still the one running: going back wasn't possible.`;
   if (entry.action === 'restart') return 'The service didn\'t come back healthy.';
@@ -182,7 +187,7 @@ export function projectAttention({ project, check, measured }, now) {
     items.push({
       kind: rolledBack ? 'warn' : 'bad', word: rolledBack ? 'Rolled back' : 'Failed',
       title: rolledBack
-        ? `${name} went back to its last release`
+        ? `${name} went back to its last ${failure.action === 'settings' ? 'settings' : 'release'}`
         : `${name}: ${(NAMES[failure.action] ?? 'Deploy').toLowerCase()} failed${failure.step ? ` at ${failure.step}` : ''}`,
       text: commitText(failure.to, subject),
       href: failure.log ? deployLogUrl(name, failure.log) : href,

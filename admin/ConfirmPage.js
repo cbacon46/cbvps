@@ -98,6 +98,17 @@ function confirms(project, now) {
       <p class="note">Its data isn't rolled back. If a commit since then migrated it, the older code may not understand it.</p>${parked}
       ${steps(project)}`,
     }),
+    set: (value) => ({
+      title: `Change ${name}'s settings?`,
+      command: `deploy ${name} --set ${value}`,
+      button: 'Change them',
+      body: html`${factList((value ?? '').split(' ').map((change) => {
+        const [key, wanted] = change.split('=');
+        const current = project.settings.find((setting) => setting.name === key);
+        return [key, html`<span class="muted">${current?.value ?? (current?.state === 'set' ? 'something else' : 'not set')} →</span> <strong>${wanted}</strong>`];
+      }))}
+      <p>${snapshot?.isStatic ? 'Its jobs get them from their next run on.' : html`It restarts <code>${name}.service</code> and checks its health: ${name} is away for a moment. If it isn't healthy, the settings from before come back.`}</p>`,
+    }),
     park: () => ({
       title: `Park ${name}?`,
       command: `deploy ${name} --park`,
@@ -137,7 +148,7 @@ function confirms(project, now) {
  * @param {object} data
  * @param {ProjectStatus} data.project
  * @param {Action} data.action
- * @param {string | null} data.value the commit, or on or off
+ * @param {string | null} data.value the commit, on or off, or NAME=value …
  * @param {RollbackChoice | null} data.choice for a rollback
  * @param {number} data.now
  */

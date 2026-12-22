@@ -118,7 +118,7 @@ test('the snapshot and history the engine writes render in the admin', { skip: L
 
 test('a request file the admin writes is accepted by the engine\'s request handler', { skip: LINUX_ONLY }, async (t) => {
   server.addServerRepo();
-  const first = server.addProject('alpha', { port: 3101 });
+  const first = server.addProject('alpha', { port: 3101, files: { 'deploy/app.conf': 'NAME=alpha\nSTART=node server.js\nCHOICES_MODEL=small large\n' } });
   server.commit('alpha', { 'README.md': 'v2\n' });
   assert.equal(server.deploy('--auto').status, 0);
   mkdirSync(server.at('var/spool/cbvps-admin'), { recursive: true });
@@ -127,6 +127,7 @@ test('a request file the admin writes is accepted by the engine\'s request handl
   const handle = () => server.deployWith({ CBVPS_TEST_ADMIN_ACCOUNT: server.user }, '--requests');
 
   const actions = [
+    { body: 'action=set&value=MODEL%3Dlarge', name: 'alpha', expect: { action: 'settings', result: 'ok' } },
     { body: 'action=restart', name: 'alpha', expect: { action: 'restart', result: 'ok' } },
     { body: `action=rollback&value=${first}`, name: 'alpha', expect: { action: 'rollback', result: 'ok', to: first } },
     { body: 'action=redeploy', name: 'alpha', expect: { action: 'redeploy', result: 'ok', to: first } },
@@ -139,7 +140,7 @@ test('a request file the admin writes is accepted by the engine\'s request handl
     const posted = await send(port, `/project/${name}/action`, body);
     assert.equal(posted.status, 303, `${body}: ${posted.body}`);
     const file = server.at(`var/spool/cbvps-admin/${name}`);
-    assert.match(readFileSync(file, 'utf8'), /^(restart|redeploy|deploy|auto-update off|rollback [0-9a-f]{40})\n$/);
+    assert.match(readFileSync(file, 'utf8'), /^(restart|redeploy|deploy|auto-update off|set MODEL=large|rollback [0-9a-f]{40})\n$/);
 
     const queued = await send(port, `/project/${name}`);
     assert.match(queued.body, /queued/i, 'the page shows the request as queued');
@@ -158,4 +159,6 @@ test('a request file the admin writes is accepted by the engine\'s request handl
     if (expect.to) assert.equal(last?.to, expect.to);
   }
   assert.equal(server.head('alpha'), server.git(join(server.base, 'work', 'alpha'), 'rev-parse', 'HEAD'), 'fetching and deploying released the hold');
+  assert.match(server.read('etc/alpha/env'), /^MODEL=large$/m);
+  assert.match((await send(port, '/project/alpha')).body, /<option value="large" selected>large</);
 });

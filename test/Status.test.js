@@ -27,7 +27,7 @@ const hooks = (/** @type {{ log: string[] }} */ run) => run.log.filter((line) =>
 test('the status folder says what is deployed, what waits and which settings are missing, and never a value', { skip }, () => {
   const first = server.addProject('alpha', {
     env: 'SECRET=hunter2\nEMPTY=\n',
-    files: { '.env.example': 'SECRET=\nEMPTY=\nMISSING=x\nPORT=3000\n' },
+    files: { '.env.example': 'SECRET=\nEMPTY=\nMISSING=x\nPORT=3000\n#OPTIONAL=\n# PROSE=no\n' },
   });
   const second = server.commit('alpha', { 'README.md': 'v2\n' }, 'Tabs\tand more');
   server.deploy('alpha', '--auto-update', 'off');
@@ -40,7 +40,7 @@ test('the status folder says what is deployed, what waits and which settings are
   assert.equal(snapshot.TITLE, 'The alpha');
   assert.match(snapshot.DISK_KB, /^\d+$/);
   assert.match(server.read('var/lib/cbvps/status/alpha/commits'), new RegExp(`^${second}\t[^\t]+\tTabs and more\n${first}\t`));
-  assert.equal(server.read('var/lib/cbvps/status/alpha/settings'), 'EMPTY\tempty\nMISSING\tmissing\nSECRET\tset\n');
+  assert.equal(server.read('var/lib/cbvps/status/alpha/settings'), 'EMPTY\tempty\nMISSING\tmissing\nOPTIONAL\tdefault\nSECRET\tset\n');
   for (const file of readdirSync(server.at('var/lib/cbvps/status/alpha'))) {
     assert.doesNotMatch(server.read(`var/lib/cbvps/status/alpha/${file}`), /hunter2/, file);
     assert.equal(statSync(server.at(`var/lib/cbvps/status/alpha/${file}`)).mode & 0o777, 0o644, file);
@@ -121,7 +121,14 @@ test('a bad request is dropped, logged without its content, and its file removed
     ['alpha', 'remove\n', 'not a request'],
     ['alpha', 'deploy\ndeploy\n', 'not a request'],
     ['alpha', 'rollback main\n', 'not a request'],
-    ['alpha', `rollback ${'a'.repeat(40)} --park\n`, 'too long'],
+    ['alpha', `rollback ${'a'.repeat(40)} --park\n`, 'not a request'],
+    ['alpha', `set ${'A=b '.repeat(260)}\n`, 'too long'],
+    ['alpha', 'set\n', 'not a request'],
+    ['alpha', 'set MODEL=\n', 'not a request'],
+    ['alpha', 'set MODEL=a  LEVEL=b\n', 'not a request'],
+    ['alpha', 'set MODEL=$(id)\n', 'not a request'],
+    ['alpha', 'set MODEL=--park x\n', 'not a request'],
+    ['cbvps', 'set MODEL=a\n', 'not a request'],
     ['alpha', 'backup\n', 'not a request'],
     ['alpha', 'updates\n', 'not a request'],
     ['cbvps', 'updates now\n', 'not a request'],

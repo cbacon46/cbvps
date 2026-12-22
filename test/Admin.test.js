@@ -1019,3 +1019,50 @@ test('settings show as names with set, empty or missing, and never a value', asy
   assert.deepEqual([...settings.matchAll(/<code>(\w+)<\/code> <span class="\w+">(\w+)</g)].map(([, name, state]) => `${name} ${state}`),
     ['SMTP_URL missing', 'OTHER empty', 'SECRET set']);
 });
+
+test('settings with choices show theirs, and can be changed to those only (A11, host.md H41)', async (t) => {
+  const root = makeRoot(t);
+  writeFixture(root);
+  const settings = [['SECRET', 'set'], ['LIMIT', 'default'], ['MODEL', 'set', 'small', 'small large'], ['LEVEL', 'default', '', 'low high'], ['KIND', 'set', 'hunter2', 'a b']];
+  writeStatus(root, 'alpha', { settings });
+  const { port } = await serve(t, root);
+  const page = (await send(port, '/project/alpha')).body;
+  const card = section(page, 'Settings');
+  assert.match(card, /<option value="small" selected>small<\/option>/);
+  assert.match(card, /<select id="set-LEVEL" name="LEVEL">\s*<option value="" selected>not set</);
+  assert.match(card, /<option value="" selected>something else</);
+  assert.match(card, /<code>LIMIT<\/code> <span class="muted">default</);
+  assert.doesNotMatch(page, /hunter2/, 'a value that isn\'t a choice');
+  assert.equal([...card.matchAll(/<select /g)].length, 3);
+
+  /** @param {string} query */
+  const confirm = (query) => send(port, `/project/alpha/confirm?action=set&${query}`);
+  const both = await confirm('MODEL=large&LEVEL=high&KIND=');
+  assert.match(both.body, /<input type="hidden" name="value" value="MODEL=large LEVEL=high">/);
+  assert.match(both.body, /sudo deploy alpha --set MODEL=large LEVEL=high</);
+  assert.match(both.body, /<dt>MODEL<\/dt><dd><span class="muted">small →<\/span> <strong>large</);
+  assert.match((await confirm('MODEL=small&LEVEL=low')).body, /name="value" value="LEVEL=low"/, 'only what changes');
+  const none = await confirm('MODEL=small&LEVEL=');
+  assert.equal(none.status, 400);
+  assert.match(none.body, /Nothing to change/);
+  for (const value of ['MODEL=huge', 'SECRET=x', 'MODEL=large MODEL=small', 'MODEL=large SECRET=x', 'MODEL=large=x', 'MODEL', '', 'MODEL=large\nSECRET=x']) {
+    assert.equal((await confirm(`value=${encodeURIComponent(value)}`)).status, 400, value);
+    assert.equal((await post(port, 'alpha', { action: 'set', value })).status, 400, value);
+  }
+  assert.ok(!existsSync(join(root, SPOOL, 'alpha')));
+
+  assert.equal((await post(port, 'alpha', { action: 'set', value: 'MODEL=large LEVEL=high' })).status, 303);
+  assert.equal(readFileSync(join(root, SPOOL, 'alpha'), 'utf8'), 'set MODEL=large LEVEL=high\n');
+  assert.doesNotMatch((await send(port, '/project/alpha')).body, /<select /, 'nothing to change while one is queued');
+  rmSync(join(root, SPOOL, 'alpha'));
+
+  writeStatus(root, 'alpha', { history: [[FAILED_AT, 'admin', 'settings', ALPHA[1], ALPHA[1], 'failed', 'health', 9, 'rolled-back', '']] });
+  const failed = (await send(port, '/project/alpha')).body;
+  assert.match(failed, /Settings change failed at <code>health<\/code> and was rolled back/);
+  assert.match(failed, /went back to the ones from before by itself/);
+
+  writeFixture(root, { alpha: { PARKED: '2026-12-19T10:00:00Z' } });
+  writeStatus(root, 'alpha', { settings });
+  assert.doesNotMatch((await send(port, '/project/alpha')).body, /<select /);
+  assert.equal((await confirm('MODEL=large')).status, 400);
+});

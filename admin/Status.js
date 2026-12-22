@@ -14,7 +14,9 @@ const UTC_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
 /** Unit names from `units`: a letter or digit first, so none can be read as an option. */
 const UNIT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9@._-]{0,200}$/;
 const TRIGGERS = ['timer', 'hand', 'admin'];
-const ACTIONS = ['deploy', 'redeploy', 'rollback', 'restart', 'park', 'restore'];
+const ACTIONS = ['deploy', 'redeploy', 'rollback', 'restart', 'park', 'settings', 'restore'];
+/** One of the values a setting can be changed to (projects.md §1). */
+const CHOICE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,99}$/;
 /** An install of security updates that has run for longer was cut off: its unit's two hours, and time to stop. */
 const UPDATES_MAX = 2.5 * 3600 * 1000;
 /** A deploy's log (formats.md §2): checked before it is used in a path. */
@@ -68,6 +70,12 @@ const REPO_PATTERN = /^https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z
  * @property {'' | 'rolled-back' | 'kept'} note what the engine did when the health check failed
  * @property {string} log its file, or empty (a line from v1)
  *
+ * @typedef {object} Setting
+ * @property {string} name
+ * @property {'set' | 'empty' | 'missing' | 'default'} state default: not on the server, and it needn't be
+ * @property {string | null} value only when it is one of its choices; no other value is ever here
+ * @property {string[]} choices what this page can change it to (host.md H41); empty for most
+ *
  * @typedef {{ action: string, trigger: string, start: string }} Running
  * @typedef {{ at: string, result: 'running' | 'ok' | 'failed', detail: string }} Updates
  *
@@ -77,7 +85,7 @@ const REPO_PATTERN = /^https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z
  * @property {Snapshot | null} snapshot null when the engine hasn't written one yet
  * @property {Commit[]} commits newest first
  * @property {string[]} units
- * @property {Array<{ name: string, state: 'set' | 'empty' | 'missing' }>} settings names only: a value is never here
+ * @property {Setting[]} settings
  * @property {{ at: string, ok: boolean, detail: string } | null} backup the last run; cbvps's own only
  * @property {Updates | null} updates the last install of security updates asked for here; cbvps's own only
  * @property {HistoryEntry[]} history newest first
@@ -241,17 +249,20 @@ export function parseHistory(text) {
 }
 
 /**
- * `<NAME>\tset|empty|missing` lines (formats.md §1).
+ * `<NAME>\tset|empty|missing|default` lines, with `\t<value>\t<choices>` for one that has choices (formats.md §1).
  * @param {string} text
  */
 export function parseSettings(text) {
   /** @type {ProjectStatus['settings']} */
   const settings = [];
   for (const line of lines(text)) {
-    const [name, state, ...rest] = line.split('\t');
-    if (rest.length > 0 || !/^[A-Za-z_][A-Za-z0-9_]{0,100}$/.test(name)) continue;
-    if (state !== 'set' && state !== 'empty' && state !== 'missing') continue;
-    settings.push({ name, state });
+    const [name, state, value = '', choicesText, ...rest] = line.split('\t');
+    // Two fields or four, and choices that are all what a choice can be: anything else could hold a value.
+    const choices = choicesText === undefined ? [] : choicesText.split(' ');
+    if (rest.length > 0 || (choicesText === undefined && value !== '') || !choices.every((choice) => CHOICE_PATTERN.test(choice))) continue;
+    if (!/^[A-Za-z_][A-Za-z0-9_]{0,100}$/.test(name)) continue;
+    if (state !== 'set' && state !== 'empty' && state !== 'missing' && state !== 'default') continue;
+    settings.push({ name, state, value: choices.includes(value) ? value : null, choices });
   }
   return settings.slice(0, 200);
 }

@@ -31,12 +31,14 @@ handle_request() {
     echo "Dropped the request file $shown: $WHY." >&2
     return 0
   fi
-  echo "$name: The admin page asked for: ${REQUEST[*]}"
+  # Of a setting, its name: its value hasn't been checked yet.
+  echo "$name: The admin page asked for: ${REQUEST[*]%%=*}"
   bash "$SELF" "${REQUEST[@]}" </dev/null || echo "$name: The request failed; the history has the step." >&2
 }
 
 # Checks a request file and reads its one line. On success sets REQUEST to the engine's arguments; on failure sets WHY.
-# Only the name, matched against the projects, and a commit matched as 40 hex digits ever reach a command line.
+# Only the name, matched against the projects, a commit matched as 40 hex digits, and settings matched as NAME=value
+# ever reach a command line; which settings and values, change_settings checks.
 #   $1 the entry, $2 its name
 read_request() {
   local entry=$1 name=$2 size content line
@@ -56,22 +58,23 @@ read_request() {
     WHY="not owned by $ADMIN_ACCOUNT"
     return 1
   fi
-  # The longest request, "rollback <40 hex>" and a newline, is 50 bytes. The read is bounded and timed, so a file
+  # No request is longer than 1000 bytes; most are one word. The read is bounded and timed, so a file
   # swapped for a pipe since the checks can't hang the handler, and the length must match, so no other byte (not even
   # a NUL, which bash would drop) gets through.
   size=$(stat -c %s -- "$entry" 2>/dev/null || echo 0)
-  if ((size > 50)); then
+  if ((size > 1000)); then
     WHY='too long'
     return 1
   fi
-  { content=$(timeout 5 head -c 64 -- "$entry" && echo .); } 2>/dev/null
+  { content=$(timeout 5 head -c 1024 -- "$entry" && echo .); } 2>/dev/null
   if [[ $content != *. ]] || ((${#content} != size + 1)); then
     WHY='unreadable, or it changed while being read'
     return 1
   fi
   line=${content%.}
   line=${line%$'\n'}
-  local rollback='^rollback ([0-9a-f]{40})$'
+  local rollback='^rollback ([0-9a-f]{40})$' settings="^set( $SETTING_PATTERN=$CHOICE_PATTERN)+\$"
+  local -a changes=()
   case $line in
     deploy) REQUEST=("$name") ;;
     'auto-update on') REQUEST=("$name" --auto-update on) ;;
@@ -81,7 +84,14 @@ read_request() {
     redeploy) if [[ $name != "$SERVER_NAME" ]]; then REQUEST=("$name" --current); fi ;;
     restart) if [[ $name != "$SERVER_NAME" ]]; then REQUEST=("$name" --restart); fi ;;
     park) if [[ $name != "$SERVER_NAME" ]]; then REQUEST=("$name" --park); fi ;;
-    *) if [[ $name != "$SERVER_NAME" && $line =~ $rollback ]]; then REQUEST=("$name" "${BASH_REMATCH[1]}"); fi ;;
+    *)
+      if [[ $name != "$SERVER_NAME" && $line =~ $rollback ]]; then
+        REQUEST=("$name" "${BASH_REMATCH[1]}")
+      elif [[ $name != "$SERVER_NAME" && $line =~ $settings ]]; then
+        read -r -a changes <<<"${line#set }"
+        REQUEST=("$name" --set "${changes[@]}")
+      fi
+      ;;
   esac
   if [[ ${#REQUEST[@]} -eq 0 ]]; then
     WHY="not a request the file named $name may hold"

@@ -14,7 +14,7 @@ import { passkeyStore } from './Passkeys.js';
 import { isFrom, readBody, redirect, send, sendJson } from './Http.js';
 import { messagePage, NO_FRAME } from './Layout.js';
 import { confirmUrl, defaultUnit, inText, LOG_SIZES, projectUrl } from './Format.js';
-import { lastFailure } from './State.js';
+import { lastFailure, NAMES } from './State.js';
 import { deployLogPage, logsPage, overviewPage, projectPage, serverPage } from './Pages.js';
 import { confirmPage } from './ConfirmPage.js';
 
@@ -54,7 +54,7 @@ const RISKY = ['rollback', 'park'];
 
 /**
  * The action asked for, when it is one this project has, with its value checked: for a rollback a commit from its
- * list (A17), for auto update `on` or `off`.
+ * list (A17), for auto update `on` or `off`, for settings `NAME=value …`, each one of that setting's choices (A11).
  * @param {ProjectStatus} project
  * @param {string | null} action
  * @param {string | null} value
@@ -71,6 +71,14 @@ export function checkAction(project, action, value) {
     // Neither a static nor a parked project has a service running.
     case 'restart': return !isServer && !snapshot?.isStatic && !snapshot?.parked ? { action, value: null, choice: null } : null;
     case 'park': return !isServer && !snapshot?.parked ? { action, value: null, choice: null } : null;
+    case 'set': {
+      if (isServer || !value || !snapshot?.commit || snapshot.parked) return null;
+      const changes = value.split(' ').map((change) => {
+        const [name, wanted] = change.split('=');
+        return project.settings.some((setting) => setting.name === name && setting.choices.includes(wanted)) && change === `${name}=${wanted}` ? name : null;
+      });
+      return !changes.includes(null) && new Set(changes).size === changes.length && value.length <= 990 ? { action, value, choice: null } : null;
+    }
     case 'rollback': {
       const choice = rollbackChoices(project).find((item) => item.hash === value);
       return choice ? { action, value: choice.hash, choice } : null;
@@ -214,7 +222,14 @@ export function createHandler(options = {}) {
   async function confirm(context, name) {
     const query = context.url.searchParams;
     const status = await readProject(paths, name, now());
-    const asked = checkAction(status, query.get('action'), query.get('value'));
+    let value = query.get('value');
+    if (query.get('action') === 'set' && value === null) {
+      // From the form on the project's page: a field for each setting, of which the changed ones count.
+      value = status.settings.filter((setting) => query.get(setting.name) && query.get(setting.name) !== setting.value)
+        .map((setting) => `${setting.name}=${query.get(setting.name)}`).join(' ');
+      if (!value) return refuse(context, 400, 'Nothing to change', 'Those are the settings it has now.', projectUrl(name));
+    }
+    const asked = checkAction(status, query.get('action'), value);
     if (!asked) return notAnAction(context, name);
     if (mustCheck(context, name, asked)) return;
     send(context.response, 200, confirmPage(context.frame, { project: status, ...asked, now: now() }));
@@ -231,7 +246,7 @@ export function createHandler(options = {}) {
     if (mustCheck(context, name, asked)) return;
     // A12: one request per project at a time.
     if (status.running) {
-      return refuse(context, 409, 'Already running', `${status.running.action === 'updates' ? 'An install of the security updates' : `A ${status.running.action} of ${inText(name)}`} is running. Try again when it has finished.`, projectUrl(name));
+      return refuse(context, 409, 'Already running', `${status.running.action === 'updates' ? 'An install of the security updates' : `A ${(NAMES[status.running.action] ?? status.running.action).toLowerCase()} of ${inText(name)}`} is running. Try again when it has finished.`, projectUrl(name));
     }
     if (!(await writeRequest(paths, name, requestContent(asked.action, asked.value)))) {
       return refuse(context, 409, 'Already queued', `A request for ${inText(name)} is already queued.`, projectUrl(name));

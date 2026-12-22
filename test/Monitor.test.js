@@ -412,6 +412,8 @@ test('a history line from v1, and actions without a release', () => {
   const failure = { start: START, from: OLD_HASH, to: HASH, note: '' };
   assert.equal(failureMessage('shop', { ...failure, action: 'restart', step: 'health' }),
     'shop: a restart of a1b2c3d failed at the health step.');
+  assert.equal(failureMessage('shop', { ...failure, action: 'settings', step: 'health', note: 'rolled-back' }),
+    'shop: changing its settings failed at the health step. It is back on the settings from before.');
   assert.equal(failureMessage('cbvps', { ...failure, action: 'deploy', step: 'files' }),
     'cbvps: a deploy of a1b2c3d failed at the files step.');
 });

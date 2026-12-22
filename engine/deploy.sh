@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The deploy engine (host.md H12–H40), installed as /usr/local/lib/cbvps/deploy.sh with lib/ next to it. The `deploy`
+# The deploy engine (host.md H12–H41), installed as /usr/local/lib/cbvps/deploy.sh with lib/ next to it. The `deploy`
 # and `cbvps` commands run it with sudo; cbvps-deploy.timer runs it with --auto every minute, and
 # cbvps-admin-run.service with --requests when the admin page asks for something.
 # Git and the hooks run as each project's account; only installing files, systemctl and reloading Caddy run as root.
@@ -65,6 +65,7 @@ Usage: deploy                              list the projects
        deploy <name> --park                take the project off the server, keeping everything; deploy brings it back
        deploy <name> --remove              remove the project, keeping a final copy of its data
        deploy <name> --auto-update on|off  whether a new commit deploys by itself
+       deploy <name> --set <NAME>=<value> ...  change settings, to choices deploy/app.conf lists
        deploy cbvps [<version>]            upgrade cbvps
        deploy cbvps --check                what an upgrade would bring
 USAGE

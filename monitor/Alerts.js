@@ -141,6 +141,9 @@ const OF_A_RELEASE = ['deploy', 'redeploy', 'rollback'];
 export function failureMessage(name, { action, from, to, step, note }) {
   const commit = to ? ` of ${to.slice(0, 7)}` : '';
   const text = `${name}: a ${action}${commit} failed${step ? ` at the ${step} step` : ''}.`;
+  if (action === 'settings') {
+    return `${name}: changing its settings failed${step ? ` at the ${step} step` : ''}.${note === 'rolled-back' ? ' It is back on the settings from before.' : ''}`;
+  }
   const old = from ? ` (${from.slice(0, 7)})` : '';
   if (note === 'rolled-back') return `${text} It was rolled back to the release before it${old}.`;
   if (note === 'kept') return `${text} It was not rolled back: the new release is still in place.`;
