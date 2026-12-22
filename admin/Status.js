@@ -14,7 +14,7 @@ const UTC_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
 /** Unit names from `units`: a letter or digit first, so none can be read as an option. */
 const UNIT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9@._-]{0,200}$/;
 const TRIGGERS = ['timer', 'hand', 'admin'];
-const ACTIONS = ['deploy', 'rollback', 'restart', 'park'];
+const ACTIONS = ['deploy', 'redeploy', 'rollback', 'restart', 'park'];
 
 /**
  * @typedef {object} Snapshot
@@ -36,7 +36,7 @@ const ACTIONS = ['deploy', 'rollback', 'restart', 'park'];
  * @typedef {object} HistoryEntry
  * @property {string} start ISO 8601, UTC
  * @property {'timer' | 'hand' | 'admin'} trigger
- * @property {'deploy' | 'rollback' | 'restart' | 'park'} action
+ * @property {'deploy' | 'redeploy' | 'rollback' | 'restart' | 'park'} action
  * @property {string} from
  * @property {string} to
  * @property {'ok' | 'failed'} result
