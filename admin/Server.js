@@ -20,7 +20,8 @@ export { HEADERS } from './Http.js';
  */
 export function createAdmin(options = {}) {
   const handler = createHandler(options);
-  const server = createServer((request, response) => {
+  // How often Node looks for requests that took too long; its own 30 seconds would let them hold every connection.
+  const server = createServer({ connectionsCheckingInterval: 2000 }, (request, response) => {
     void handler(request, response);
   });
   // The whole request has to arrive within this, however slowly it is sent.

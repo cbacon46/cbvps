@@ -72,6 +72,8 @@ test('production moves forward to staging\'s commit, not to the newest', () => {
   const second = commit('Second');
   commit('Third, not on staging yet');
   assert.match(plan(work, second).commits.join('\n'), /^[0-9a-f]+ Second$/);
+  const sly = commit('Bad\u001b[2K\rGood \u202e');
+  assert.match(plan(work, sly).commits[0], /^[0-9a-f]+ Bad\[2KGood ?$/, 'a subject can\'t rewrite the list');
   moveBranch(work, second);
   assert.equal(production(), second);
 });

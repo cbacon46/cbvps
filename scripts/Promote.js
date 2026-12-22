@@ -26,6 +26,9 @@ export function remoteCommand(name) {
   return files.map((file) => `cat ${file}; echo '${SEPARATOR}'`).join('; ');
 }
 
+/** Commit subjects are shown without what moves the cursor or turns text around: one could hide itself, or another. */
+const HIDDEN = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+
 /** @param {string} snapshot @param {string} key */
 const valueOf = (snapshot, key) => new RegExp(`^${key}=(.*)$`, 'm').exec(snapshot)?.[1].trim() ?? '';
 
@@ -77,14 +80,14 @@ export function plan(folder, commit) {
   if (!git(folder, 'cat-file', '-e', `${commit}^{commit}`).ok) throw new Error(`${folder} doesn't have ${commit.slice(0, 7)}, which staging runs. Is it this project's repo?`);
   // Asked of the remote, not of what an earlier fetch left here: the branch may have been deleted since.
   const from = mustGit(folder, 'ls-remote', 'origin', `refs/heads/${BRANCH}`).split('\t')[0];
-  if (!from) return { from: '', commits: mustGit(folder, 'log', '-1', '--format=%h %s', commit).split('\n') };
+  if (!from) return { from: '', commits: mustGit(folder, 'log', '-1', '--format=%h %s', commit).replace(HIDDEN, '').split('\n') };
   if (from === commit) return { from, commits: [] };
   if (!git(folder, 'merge-base', '--is-ancestor', from, commit).ok) {
     throw new Error(git(folder, 'merge-base', '--is-ancestor', commit, from).ok
       ? `Production has ${from.slice(0, 7)}, which is newer than staging's ${commit.slice(0, 7)}. To go back, deploy the older commit on the production server.`
       : `Production has commits staging's ${commit.slice(0, 7)} doesn't (${from.slice(0, 7)}). Bring them into the branch staging follows first.`);
   }
-  return { from, commits: mustGit(folder, 'log', '--format=%h %s', `${from}..${commit}`).split('\n') };
+  return { from, commits: mustGit(folder, 'log', '--format=%h %s', `${from}..${commit}`).replace(HIDDEN, '').split('\n') };
 }
 
 /** Moves the branch. Without force, so git itself refuses anything but forward. @param {string} folder @param {string} commit */

@@ -116,8 +116,10 @@ export async function serviceState(run, unit) {
  * @param {number} lines
  * @param {'short-iso' | 'cat'} [output] `cat` is the text alone
  */
-export function unitLog(run, unit, lines, output = 'short-iso') {
-  return run('journalctl', ['-u', unit, '-n', String(lines), '--no-pager', '-o', output], JOURNAL_TIMEOUT);
+export async function unitLog(run, unit, lines, output = 'short-iso') {
+  const result = await run('journalctl', ['-u', unit, '-n', String(lines), '--no-pager', '-o', output], JOURNAL_TIMEOUT);
+  // An app writes lines as long as it likes, and each character can become six in a page.
+  return result.stdout.length > LOG_BYTES ? { ...result, stdout: result.stdout.slice(-LOG_BYTES) } : result;
 }
 
 /**
@@ -178,8 +180,9 @@ export function realHealthCheck(port, path) {
       resolve(health);
     };
     const req = request({ host: '127.0.0.1', port, path, method: 'GET', agent: false }, (res) => {
-      res.resume();
       done(res.statusCode === 200 ? { ok: true, detail: '200' } : { ok: false, detail: `HTTP ${res.statusCode}` });
+      // The status is the answer; a body could go on for ever.
+      req.destroy();
     });
     const timer = setTimeout(() => {
       req.destroy();
