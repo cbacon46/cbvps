@@ -1,123 +1,80 @@
 // @ts-check
-// The admin's request handler (admin.md §2): the checks every request goes through (A14, A15), the routes, and the
-// actions. The pieces that touch the server (the root folder, the command runner, the health check, the host's
+// The admin's request handler (admin.md §2): the checks every request goes through (A14, A15, A23), the routes, and
+// the actions. The pieces that touch the server (the root folder, the command runner, the health check, the host's
 // numbers, the clock) are passed in, so the tests and the preview can use stand-ins.
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { makePaths, SERVER_NAME } from './Paths.js';
-import { findEntry, knownName, readProject, readSites, rollbackChoices } from './Status.js';
-import { deployLog, realHealthCheck, realHostNumbers, realRunner, serviceState, unitLog } from './System.js';
+import { knownName, readProject, readSites, readSnapshot, rollbackChoices } from './Status.js';
+import { isFresh, readMeasured, readServerMeasured } from './Monitor.js';
+import { deployLog, realHealthCheck, realHostNumbers, realRunner, runningLog, serviceState, unitLog } from './System.js';
 import { requestContent, writeRequest } from './Requests.js';
-import {
-  confirmPage, defaultUnit, deployLogPage, inText, LOG_SIZES, logsPage, messagePage, overviewPage, projectPage,
-} from './Pages.js';
+import { createAccess } from './Access.js';
+import { passkeyStore } from './Passkeys.js';
+import { isFrom, readBody, redirect, send, sendJson } from './Http.js';
+import { messagePage, NO_FRAME } from './Layout.js';
+import { confirmUrl, defaultUnit, inText, LOG_SIZES, projectUrl } from './Format.js';
+import { lastFailure } from './State.js';
+import { deployLogPage, logsPage, overviewPage, projectPage, serverPage } from './Pages.js';
+import { confirmPage } from './ConfirmPage.js';
 
 /**
- * @typedef {import('node:http').IncomingMessage} Request
- * @typedef {import('node:http').ServerResponse} Response
- * @typedef {import('./Pages.js').ProjectView} ProjectView
- * @typedef {import('./Pages.js').Action} Action
+ * @typedef {import('./Access.js').Context} Context
+ * @typedef {import('./Http.js').Request} Request
+ * @typedef {import('./Http.js').Response} Response
+ * @typedef {import('./State.js').ProjectView} ProjectView
+ * @typedef {import('./State.js').ServerView} ServerView
+ * @typedef {import('./Status.js').ProjectStatus} ProjectStatus
+ * @typedef {import('./Requests.js').Action} Action
  *
  * @typedef {object} AdminOptions
  * @property {string} [root] CBVPS_ROOT: '' on the server
+ * @property {boolean} [web] served over the web: everything needs a passkey (A23)
+ * @property {string} [webOrigin] in place of https://admin.<DOMAIN>, for the tests and the preview
  * @property {import('./System.js').Runner} [run] runs systemctl and journalctl
  * @property {import('./System.js').HealthCheck} [health]
- * @property {(paths: import('./Paths.js').Paths, run: import('./System.js').Runner) => Promise<import('./System.js').HostNumbers>} [host]
+ * @property {(paths: import('./Paths.js').Paths) => Promise<import('./System.js').HostNumbers>} [host]
  * @property {() => number} [now] the clock, in ms
+ * @property {(text: string) => void} [log] who signed in and what they did, never a secret
  */
 
-/** The landing page's headers (C6) plus no caching (A14), on every response. */
-export const HEADERS = {
-  'Content-Security-Policy': "default-src 'self'; frame-ancestors 'none'",
-  'X-Content-Type-Options': 'nosniff',
-  'Referrer-Policy': 'same-origin',
-  'Cache-Control': 'no-store',
-  'X-Robots-Tag': 'noindex, nofollow',
-};
 /** A15: only the tunnel's own names, with any port, so a DNS rebinding attack's page gets nothing. */
-const ALLOWED_HOST = /^(?:localhost|127\.0\.0\.1)(?::\d{1,5})?$/;
-const MAX_BODY = 4096;
-const ACTIONS = {
-  project: ['deploy', 'redeploy', 'restart', 'rollback'],
-  server: ['deploy'],
+const TUNNEL_HOST = /^(?:localhost|127\.0\.0\.1)(?::\d{1,5})?$/;
+const MAX_FORM = 4096;
+/** Lines of a failed or running deploy's log on the project's page. */
+const TAIL = 20;
+/** The files the page itself is made of; the script is only for the pages with passkeys. */
+const FILES = {
+  '/css/Admin.css': { path: fileURLToPath(new URL('./css/Admin.css', import.meta.url)), type: 'text/css; charset=utf-8' },
+  '/js/Passkeys.js': { path: fileURLToPath(new URL('./js/Passkeys.js', import.meta.url)), type: 'text/javascript; charset=utf-8' },
+  '/Favicon.svg': { path: fileURLToPath(new URL('../public/Favicon.svg', import.meta.url)), type: 'image/svg+xml' },
 };
-const STYLESHEET = fileURLToPath(new URL('./css/Admin.css', import.meta.url));
-// The landing page's icon, from the same clone.
-const FAVICON = fileURLToPath(new URL('../public/Favicon.svg', import.meta.url));
-// The server's own values (host.md H11), from the same clone.
-const HOST_CONF = fileURLToPath(new URL('../host/host.conf', import.meta.url));
+/** A25: these need a recent passkey check on any server; on a production one, everything does. */
+const RISKY = ['rollback', 'park'];
 
 /**
- * Where a project's site is (A8): its subdomain of DOMAIN in host.conf (host.md H2), or the domain itself for the
- * server repo's landing page. Null when there is nothing to open: not deployed yet, parked, or no usable DOMAIN.
- * @param {import('./Status.js').ProjectStatus} project
- * @returns {Promise<string | null>} a host name
+ * The action asked for, when it is one this project has, with its value checked: for a rollback a commit from its
+ * list (A17), for auto update `on` or `off`.
+ * @param {ProjectStatus} project
+ * @param {string | null} action
+ * @param {string | null} value
+ * @returns {{ action: Action, value: string | null, choice: import('./Status.js').RollbackChoice | null } | null}
  */
-async function siteHost(project) {
-  if (!project.snapshot || project.snapshot.parked) return null;
-  // Read each time: a deploy that changes only host.conf doesn't restart this service.
-  const conf = await readFile(HOST_CONF, 'utf8').catch(() => '');
-  const domain = /^DOMAIN=([a-z0-9.-]+)\r?$/m.exec(conf)?.[1];
-  if (!domain) return null;
-  return project.isServer ? domain : `${project.name}.${domain}`;
-}
-
-/**
- * @param {Response} response
- * @param {number} status
- * @param {string | Buffer} body
- * @param {Record<string, string>} [headers]
- */
-function send(response, status, body, headers = {}) {
-  response.writeHead(status, { ...HEADERS, 'Content-Type': 'text/html; charset=utf-8', ...headers });
-  response.end(body);
-}
-
-/**
- * @param {Response} response
- * @param {number} status
- * @param {string} title
- * @param {string} text
- * @param {string} [back]
- */
-function refuse(response, status, title, text, back) {
-  send(response, status, messagePage(title, text, back));
-}
-
-/**
- * The request's body, up to MAX_BODY bytes; null when it is bigger.
- * @param {Request} request
- * @returns {Promise<string | null>}
- */
-function readBody(request) {
-  return new Promise((resolve, reject) => {
-    /** @type {Buffer[]} */
-    const chunks = [];
-    let size = 0;
-    let tooBig = false;
-    request.on('data', (/** @type {Buffer} */ chunk) => {
-      size += chunk.length;
-      if (size > MAX_BODY) tooBig = true;
-      else chunks.push(chunk);
-    });
-    request.on('end', () => resolve(tooBig ? null : Buffer.concat(chunks).toString('utf8')));
-    request.on('error', reject);
-  });
-}
-
-/**
- * A15: the Origin must be there and name the same host the request went to.
- * @param {Request} request
- */
-function originMatches(request) {
-  const origin = request.headers.origin;
-  const host = request.headers.host;
-  if (!origin || !host) return false;
-  try {
-    const url = new URL(origin);
-    return url.protocol === 'http:' && url.host === host.toLowerCase() && origin === url.origin;
-  } catch {
-    return false;
+export function checkAction(project, action, value) {
+  const { snapshot, isServer } = project;
+  switch (action) {
+    case 'deploy': return { action, value: null, choice: null };
+    case 'auto-update': return value === 'on' || value === 'off' ? { action, value, choice: null } : null;
+    case 'backup': return isServer && snapshot?.backups ? { action, value: null, choice: null } : null;
+    case 'redeploy': return !isServer ? { action, value: null, choice: null } : null;
+    // Neither a static nor a parked project has a service running.
+    case 'restart': return !isServer && !snapshot?.isStatic && !snapshot?.parked ? { action, value: null, choice: null } : null;
+    case 'park': return !isServer && !snapshot?.parked ? { action, value: null, choice: null } : null;
+    case 'rollback': {
+      const choice = rollbackChoices(project).find((item) => item.hash === value);
+      return choice ? { action, value: choice.hash, choice } : null;
+    }
+    default: return null;
   }
 }
 
@@ -127,47 +84,94 @@ function originMatches(request) {
  */
 export function createHandler(options = {}) {
   const paths = makePaths(options.root ?? process.env.CBVPS_ROOT ?? '');
+  const web = options.web ?? false;
   const run = options.run ?? realRunner();
   const health = options.health ?? realHealthCheck;
   const host = options.host ?? realHostNumbers;
   const now = options.now ?? Date.now;
+  const access = createAccess({ store: passkeyStore(paths), now, log: options.log ?? console.log });
 
   /**
-   * A project's files, plus its service state and health, live, and where its site is.
+   * What a project's files say, and how it is: from the monitor, or when that is behind, looked at now.
    * @param {string} name already checked
    * @returns {Promise<ProjectView>}
    */
   async function view(name) {
-    const project = await readProject(paths, name);
-    const unit = name === SERVER_NAME ? 'cbvps-deploy.timer' : `${name}.service`;
-    const snapshot = project.snapshot;
-    // A static project has no service, and a parked one's is off the server: neither is asked about.
-    const noService = !project.isServer && (snapshot?.isStatic || snapshot?.parked);
-    const [service, healthResult, site] = await Promise.all([
-      noService ? Promise.resolve(null) : serviceState(run, unit),
-      !noService && !project.isServer && snapshot?.port && snapshot.healthPath
-        ? health(snapshot.port, snapshot.healthPath)
-        : Promise.resolve(null),
-      siteHost(project),
+    const [project, measured] = await Promise.all([readProject(paths, name), readMeasured(paths, name)]);
+    const { snapshot } = project;
+    /** @type {import('./State.js').Check} */
+    const nothing = { up: null, since: null, detail: '', ms: null, service: null, live: false };
+    // Neither a static project nor a parked one has a service to ask about, nor one that was never deployed.
+    if (!snapshot || !snapshot.commit || snapshot.isStatic || snapshot.parked) return { project, measured, check: nothing };
+    if (measured && isFresh(measured, now())) {
+      const { up, since, detail, ms, service } = measured;
+      return { project, measured, check: { up, since, detail, ms, service, live: false } };
+    }
+    const [service, answer] = await Promise.all([
+      serviceState(run, `${name}.service`),
+      snapshot.port && snapshot.healthPath ? health(snapshot.port, snapshot.healthPath) : Promise.resolve(null),
     ]);
-    return { project, service, health: healthResult, site };
+    const running = service ? service.active === 'active' : null;
+    const up = project.running ? null : answer ? answer.ok && running !== false : running === false ? false : null;
+    return { project, measured, check: { up, since: null, detail: answer?.detail ?? '', ms: null, service, live: true } };
   }
 
-  /** @param {Response} response */
-  async function overview(response) {
-    const names = [SERVER_NAME, ...(await readSites(paths))];
-    const [hostNumbers, views] = await Promise.all([host(paths, run), Promise.all(names.map(view))]);
-    send(response, 200, overviewPage({ host: hostNumbers, views, now: now() }));
+  /** @returns {Promise<ServerView>} */
+  async function serverView() {
+    const [project, measured, live] = await Promise.all([readProject(paths, SERVER_NAME), readServerMeasured(paths), host(paths)]);
+    const fresh = measured && isFresh(measured, now()) ? measured : null;
+    return {
+      project,
+      measured,
+      host: {
+        ...live,
+        disk: fresh?.disk ?? live.disk,
+        memory: fresh?.memory ?? live.memory,
+        rebootPending: fresh?.rebootNeeded ?? live.rebootPending,
+      },
+    };
   }
 
-  /** @param {Response} response @param {string} name */
-  async function project(response, name) {
-    const projectView = await view(name);
-    send(response, 200, projectPage({ view: projectView, choices: rollbackChoices(projectView.project), now: now() }));
+  /** @param {Context} context @param {number} status @param {string} title @param {string} text @param {string} [back] */
+  const refuse = ({ response, frame }, status, title, text, back) => send(response, status, messagePage(frame, title, text, back));
+
+  /** @param {Context} context */
+  async function overview({ response, frame }) {
+    const names = await readSites(paths);
+    const [server, views] = await Promise.all([serverView(), Promise.all(names.map(view))]);
+    send(response, 200, overviewPage(frame, { server, views, now: now() }));
   }
 
-  /** @param {Response} response @param {string} name @param {URLSearchParams} query */
-  async function logs(response, name, query) {
+  /**
+   * The end of the logs a project's page shows by itself.
+   * @param {ProjectStatus} project @param {boolean} [isDown]
+   */
+  async function tails(project, isDown = false) {
+    const failure = lastFailure(project);
+    const file = project.running?.start ? await runningLog(paths, project.name, project.running.start) : null;
+    const service = isDown ? await unitLog(run, defaultUnit(project.name), TAIL, 'cat') : null;
+    return {
+      serviceLog: service?.ok ? { text: service.stdout.trimEnd(), cut: true } : null,
+      failureLog: failure?.log ? await deployLog(paths, project.name, failure.log, TAIL) : null,
+      running: file ? { file, log: await deployLog(paths, project.name, file, TAIL) } : null,
+    };
+  }
+
+  /** @param {Context} context @param {string} name */
+  async function project({ response, frame }, name) {
+    if (name === SERVER_NAME) {
+      const server = await serverView();
+      return send(response, 200, serverPage(frame, { server, ...await tails(server.project), now: now() }));
+    }
+    const shown = await view(name);
+    send(response, 200, projectPage(frame, {
+      view: shown, choices: rollbackChoices(shown.project), ...await tails(shown.project, shown.check.up === false), now: now(),
+    }));
+  }
+
+  /** @param {Context} context @param {string} name */
+  async function logs(context, name) {
+    const query = context.url.searchParams;
     const status = await readProject(paths, name);
     const main = defaultUnit(name);
     const units = status.units.includes(main) ? status.units : [main, ...status.units];
@@ -175,148 +179,156 @@ export function createHandler(options = {}) {
     const linesText = query.get('lines') ?? String(LOG_SIZES[0]);
     // Checked against the project's own units and the three sizes before journalctl runs (A18).
     if (!units.includes(unit)) {
-      return refuse(response, 400, 'Not one of its units', `${unit} isn't one of ${inText(name)}'s units.`, `/project/${name}`);
+      return refuse(context, 400, 'Not one of its units', `${unit} isn't one of ${inText(name)}'s units.`, projectUrl(name));
     }
     const lines = LOG_SIZES.find((size) => String(size) === linesText);
-    if (!lines) {
-      return refuse(response, 400, 'Not a log size', `Lines must be ${LOG_SIZES.join(', ')}.`, `/project/${name}`);
-    }
+    if (!lines) return refuse(context, 400, 'Not a log size', `Lines must be ${LOG_SIZES.join(', ')}.`, projectUrl(name));
     const result = await unitLog(run, unit, lines);
-    send(response, 200, logsPage({ project: status, unit, units, lines, result }));
+    send(context.response, 200, logsPage(context.frame, { project: status, unit, units, lines, result }));
   }
 
-  /** @param {Response} response @param {string} name @param {URLSearchParams} query */
-  async function deployLogRoute(response, name, query) {
+  /** @param {Context} context @param {string} name */
+  async function deployLogRoute(context, name) {
     const status = await readProject(paths, name);
-    const at = query.get('at') ?? '';
-    const numberText = query.get('n') ?? '1';
-    const entry = /^[1-9]\d?$/.test(numberText) ? findEntry(status.history, at, Number(numberText)) : undefined;
-    if (!entry) {
-      return refuse(response, 404, 'No such deploy', `The history of ${inText(name)} has no entry starting at that time.`, `/project/${name}`);
-    }
-    const result = entry.trigger === 'hand' ? null : await deployLog(run, Date.parse(entry.start), entry.seconds);
-    send(response, 200, deployLogPage({ project: status, entry, result, now: now() }));
+    const file = context.url.searchParams.get('log') ?? '';
+    // Only a file the history names, whose name was checked when it was read (formats.md §2).
+    const entry = file ? status.history.find(({ log }) => log === file) : undefined;
+    if (!entry) return refuse(context, 404, 'No such log', `The history of ${inText(name)} has no such log.`, projectUrl(name));
+    const log = await deployLog(paths, name, entry.log);
+    send(context.response, 200, deployLogPage(context.frame, { project: status, entry, log, now: now() }));
   }
 
-  /**
-   * The action asked for, when it is one this project has, and for a rollback, a commit from its list (A17).
-   * @param {import('./Status.js').ProjectStatus} status
-   * @param {string | null} action
-   * @param {string | null} commit
-   */
-  function checkAction(status, action, commit) {
-    const allowed = status.isServer ? ACTIONS.server : ACTIONS.project;
-    if (!action || !allowed.includes(action)) return null;
-    // The engine refuses to restart a static or parked project: neither has a service running.
-    if (action === 'restart' && (status.snapshot?.isStatic || status.snapshot?.parked)) return null;
-    if (action !== 'rollback') return { action: /** @type {Action} */ (action), choice: null };
-    const choice = rollbackChoices(status).find((item) => item.hash === commit);
-    return choice ? { action: /** @type {Action} */ (action), choice } : null;
+  /** @param {Context} context @param {string} name */
+  const notAnAction = (context, name) => refuse(context, 400, 'Not an action',
+    `That isn't an action ${inText(name)} has, or the commit isn't in its rollback list.`, projectUrl(name));
+
+  /** A25. @param {Context} context @param {string} name @param {{ action: Action, value: string | null }} asked */
+  function mustCheck(context, name, { action, value }) {
+    // Unless this is known to be a staging server, it is treated as a production one.
+    if (!RISKY.includes(action) && context.frame.environment === 'staging') return false;
+    return access.mustCheck(context, confirmUrl(name, action, value ?? undefined));
   }
 
-  /** @param {Response} response @param {string} name @param {URLSearchParams} query */
-  async function confirm(response, name, query) {
+  /** @param {Context} context @param {string} name */
+  async function confirm(context, name) {
+    const query = context.url.searchParams;
     const status = await readProject(paths, name);
-    const checked = checkAction(status, query.get('action'), query.get('commit'));
-    if (!checked) {
-      return refuse(response, 400, 'Not an action', `That isn't an action ${inText(name)} has, or the commit isn't in its rollback list.`, `/project/${name}`);
-    }
-    send(response, 200, confirmPage({ project: status, action: checked.action, choice: checked.choice, now: now() }));
+    const asked = checkAction(status, query.get('action'), query.get('value'));
+    if (!asked) return notAnAction(context, name);
+    if (mustCheck(context, name, asked)) return;
+    send(context.response, 200, confirmPage(context.frame, { project: status, ...asked, now: now() }));
   }
 
-  /** @param {Request} request @param {Response} response @param {string} name */
-  async function action(request, response, name) {
-    // A15: another site posting through an open tunnel has a different Origin, or none it can control.
-    if (!originMatches(request)) {
-      request.resume();
-      return refuse(response, 403, 'Refused', 'An action needs an Origin header matching the page it came from.');
-    }
-    const body = await readBody(request);
-    if (body === null) return refuse(response, 413, 'Too big', 'That request is too big.', `/project/${name}`);
+  /** @param {Context} context @param {string} name */
+  async function action(context, name) {
+    const body = await readBody(context.request, MAX_FORM);
+    if (body === null) return refuse(context, 413, 'Too big', 'That request is too big.', projectUrl(name));
     const form = new URLSearchParams(body);
     const status = await readProject(paths, name);
-    const checked = checkAction(status, form.get('action'), form.get('commit'));
-    if (!checked) {
-      return refuse(response, 400, 'Not an action', `That isn't an action ${inText(name)} has, or the commit isn't in its rollback list.`, `/project/${name}`);
-    }
+    const asked = checkAction(status, form.get('action'), form.get('value'));
+    if (!asked) return notAnAction(context, name);
+    if (mustCheck(context, name, asked)) return;
     // A12: one request per project at a time.
     if (status.running) {
-      return refuse(response, 409, 'Already running', `A ${status.running.action} of ${inText(name)} is running. Try again when it has finished.`, `/project/${name}`);
+      return refuse(context, 409, 'Already running', `A ${status.running.action} of ${inText(name)} is running. Try again when it has finished.`, projectUrl(name));
     }
-    const content = requestContent(checked.action, checked.choice?.hash);
-    if (!(await writeRequest(paths, name, content))) {
-      return refuse(response, 409, 'Already queued', `A request for ${inText(name)} is already queued.`, `/project/${name}`);
+    if (!(await writeRequest(paths, name, requestContent(asked.action, asked.value)))) {
+      return refuse(context, 409, 'Already queued', `A request for ${inText(name)} is already queued.`, projectUrl(name));
     }
-    send(response, 303, '', { Location: `/project/${name}` });
+    redirect(context.response, projectUrl(name));
   }
 
-  /** @param {Response} response @param {string} path @param {string} type */
-  async function file(response, path, type) {
+  /** @param {Context} context */
+  async function projectRoutes(context) {
+    const { request, url } = context;
+    const match = /^\/project\/([^/]+)(\/[a-z-]+)?$/.exec(url.pathname);
+    // A12: the name is checked before it reaches a path or a command.
+    let raw = '';
     try {
-      send(response, 200, await readFile(path), { 'Content-Type': type });
+      raw = decodeURIComponent(match?.[1] ?? '');
     } catch {
-      refuse(response, 404, 'Not found', 'There is no such page.');
+      raw = '';
+    }
+    const name = match ? await knownName(paths, raw) : null;
+    if (!match || !name) {
+      request.resume();
+      return refuse(context, 404, match ? 'No such project' : 'Not found', match ? 'That isn\'t a project on this server.' : 'There is no such page.');
+    }
+    const isPost = request.method === 'POST';
+    if ((match[2] === '/action') !== isPost) {
+      request.resume();
+      return send(context.response, 405, messagePage(context.frame, 'Not allowed', 'Actions are posted from their confirm page.', projectUrl(name)), { Allow: isPost ? 'GET, HEAD' : 'POST' });
+    }
+    switch (match[2] ?? '') {
+      case '': return project(context, name);
+      case '/logs': return logs(context, name);
+      case '/deploy-log': return deployLogRoute(context, name);
+      case '/confirm': return confirm(context, name);
+      case '/action': return action(context, name);
+      default: return refuse(context, 404, 'Not found', 'There is no such page.');
     }
   }
 
   /** @param {Request} request @param {Response} response */
   async function route(request, response) {
-    // A15: every request, before anything else.
-    if (!ALLOWED_HOST.test(request.headers.host ?? '')) {
+    const hostName = request.headers.host ?? '';
+    // A15: every request, before anything else. Nothing about the server is said to whoever fails it.
+    if (!web && !TUNNEL_HOST.test(hostName)) {
       request.resume();
-      return refuse(response, 403, 'Refused', 'Open the admin page as http://localhost through the SSH tunnel.');
+      return send(response, 403, messagePage(NO_FRAME, 'Refused', 'Open the admin page as http://localhost through the SSH tunnel.'));
     }
-    const url = new URL(request.url ?? '/', 'http://localhost');
-    const method = request.method ?? 'GET';
-    const isGet = method === 'GET' || method === 'HEAD';
-    const match = /^\/project\/([^/]+)(\/[a-z-]+)?$/.exec(url.pathname);
-    const sub = match?.[2] ?? '';
-
-    if (sub === '/action' && match) {
-      // A GET (or anything but POST) to the action route changes nothing.
-      if (method !== 'POST') {
-        request.resume();
-        return send(response, 405, messagePage('Not allowed', 'Actions are posted from their confirm page.'), { Allow: 'POST' });
-      }
-    } else if (!isGet) {
+    const snapshot = await readSnapshot(paths, SERVER_NAME);
+    const webOrigin = options.webOrigin ?? (snapshot?.domain ? `https://admin.${snapshot.domain}` : null);
+    if (web && (!webOrigin || snapshot?.adminAccess === 'ssh' || hostName !== new URL(webOrigin).host)) {
       request.resume();
-      return send(response, 405, messagePage('Not allowed', 'This page only answers GET.'), { Allow: 'GET, HEAD' });
+      return send(response, 403, messagePage(NO_FRAME, 'Refused', 'There is nothing here.'));
     }
-
-    if (url.pathname === '/') return overview(response);
-    if (url.pathname === '/css/Admin.css') return file(response, STYLESHEET, 'text/css; charset=utf-8');
-    if (url.pathname === '/Favicon.svg') return file(response, FAVICON, 'image/svg+xml');
-    if (!match) return refuse(response, 404, 'Not found', 'There is no such page.');
-
-    // §2: the name is checked before it reaches a path or a command.
-    let raw;
-    try {
-      raw = decodeURIComponent(match[1]);
-    } catch {
-      raw = '';
-    }
-    const name = await knownName(paths, raw);
-    if (!name) {
+    const method = request.method ?? '';
+    if (!['GET', 'HEAD', 'POST'].includes(method)) {
       request.resume();
-      return refuse(response, 404, 'No such project', 'That isn\'t a project on this server.');
+      return send(response, 405, messagePage(NO_FRAME, 'Not allowed', 'This page only answers GET, and POST from its own forms.'), { Allow: 'GET, HEAD, POST' });
     }
-    switch (sub) {
-      case '': return project(response, name);
-      case '/logs': return logs(response, name, url.searchParams);
-      case '/deploy-log': return deployLogRoute(response, name, url.searchParams);
-      case '/confirm': return confirm(response, name, url.searchParams);
-      case '/action': return action(request, response, name);
-      default: return refuse(response, 404, 'Not found', 'There is no such page.');
+    if (method === 'POST' && !isFrom(request, web ? String(webOrigin) : `http://${hostName}`)) {
+      request.resume();
+      return send(response, 403, messagePage(NO_FRAME, 'Refused', 'An action needs an Origin header matching the page it came from.'));
     }
+    if (!URL.canParse(request.url ?? '', 'http://this.invalid')) {
+      request.resume();
+      return send(response, 400, messagePage(NO_FRAME, 'Not an address', 'There is no such page.'));
+    }
+    const url = new URL(request.url ?? '', 'http://this.invalid');
+    const file = method === 'POST' ? undefined : FILES[/** @type {keyof typeof FILES} */ (url.pathname)];
+    if (file && (web || url.pathname !== '/js/Passkeys.js')) {
+      return send(response, 200, await readFile(file.path), { 'Content-Type': file.type });
+    }
+
+    const session = web ? await access.find(request) : null;
+    /** @type {Context} */
+    const context = {
+      request, response, url, session, origin: webOrigin, webOn: snapshot?.adminAccess !== 'ssh',
+      frame: { environment: snapshot?.environment ?? null, domain: snapshot?.domain ?? null, web, signedIn: !web || session !== null },
+    };
+    if (web && await access.open(context)) return;
+    if (web && !session) {
+      // The same answer whatever was asked for, so nobody learns which projects there are.
+      request.resume();
+      if (method !== 'POST') return redirect(response, `/sign-in?next=${encodeURIComponent(url.pathname + url.search)}`);
+      if (url.pathname.startsWith('/check')) return sendJson(response, 401, { error: 'You are signed out. Reload the page and sign in.' });
+      return refuse(context, 401, 'Signed out', 'You are signed out, so nothing was done. Sign in and try again.');
+    }
+    if (await access.pages(context)) return;
+    if (url.pathname === '/' && method !== 'POST') return overview(context);
+    return projectRoutes(context);
   }
 
   return async (request, response) => {
     try {
       await route(request, response);
     } catch (error) {
+      if (request.destroyed && !request.complete) return void response.destroy();
       console.error(error);
       if (!response.headersSent) {
-        refuse(response, 500, 'Something went wrong', 'The admin page hit an error; its log has the details.');
+        send(response, 500, messagePage(NO_FRAME, 'Something went wrong', 'The admin page hit an error; its log has the details.'));
       } else {
         response.end();
       }

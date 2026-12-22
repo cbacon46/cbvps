@@ -11,6 +11,7 @@ engine/remove-site usr/local/bin/remove-site 755
 engine/cbvps-deploy.service etc/systemd/system/cbvps-deploy.service 644
 engine/cbvps-deploy.timer etc/systemd/system/cbvps-deploy.timer 644
 engine/cbvps-admin.service etc/systemd/system/cbvps-admin.service 644
+engine/cbvps-admin-web.service etc/systemd/system/cbvps-admin-web.service 644
 engine/cbvps-admin-run.path etc/systemd/system/cbvps-admin-run.path 644
 engine/cbvps-admin-run.service etc/systemd/system/cbvps-admin-run.service 644
 engine/cbvps-monitor.service etc/systemd/system/cbvps-monitor.service 644

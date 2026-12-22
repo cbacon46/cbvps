@@ -1,170 +1,109 @@
-# The Admin Page: Design and Build Plan
+# The Admin Page
 
-**Status:** v1.3 (A13: the server repo and the host's numbers are one **Server** card; v1.2: A9: **Fetch and deploy** and **Redeploy current commit** in place of the one **Redeploy**; A8: a link to each site; v1.1: static and parked projects: A8, A9, §3.1, §3.2, with host.md H23 and H24; v1.0: built: all four of §5's pieces in one pull request; §3 now records the details the build settled) · **Updated:** 2026-12-19
-**Related:** [host.md](host.md) (the server and the engine, H1–H27) · [plan.md](plan.md) (the landing page, C1–C10)
+**Status:** v2.0 (the overhaul: on the web with passkeys as well as over SSH, an overview that starts with what is wrong, numbers from the monitor, a log file per deploy, more actions) · **Updated:** 2026-12-22
+**Related:** [host.md](host.md) (the server and the engine, H1–H39) · [formats.md](formats.md) (the status files, logs, requests and monitor files it shares with them)
 
-One private page for the whole server: what is deployed, how each deploy went, whether each project is up, its logs, and buttons to redeploy, restart or roll back. It is reached through an SSH tunnel only and is never on the internet.
-
-**For whoever changes this:** read `CLAUDE.md`, [host.md](host.md) and `engine/deploy.sh` first. §5 is kept as the plan it was built from. Every decision below was agreed with the owner. If the work needs one changed, stop and ask (CLAUDE.md). Where this document says "suggested", the detail is yours to change; everything else is fixed.
+One page to run the server from: what is up, what needs attention, what each deploy did, and the buttons to act on it. It is at `https://admin.<DOMAIN>`, opened with a passkey, and through an SSH tunnel, which needs none.
 
 ## 1. Decisions
+A number that is missing was dropped or moved to host.md or formats.md.
+
 | # | Decision |
 |---|---|
-| A1 | **Purpose:** mostly informational. Per project: the deployed commit, the last deploys and their results, whether the service is up and healthy, and its logs. Plus five actions (A9). The server itself has a card too (A13) |
-| A2 | **Private, by SSH tunnel:** the admin has no Caddy site, no subdomain, no DNS record and no link on the landing page. It listens on a Unix socket, `/run/cbvps-admin/admin.sock`, that only the `cbvps-admin` group can open; `cbvps-setup` adds the admin account (`ADMIN_USER`) to that group. Not a TCP port: every project's app could reach a port on `127.0.0.1`, so a compromised app could press the buttons or read another project's logs. The firewall (H4) is unchanged. Reaching it: §4 |
-| A3 | **A Node service:** `cbvps-admin.service`, Node built-ins only, no packages, run in place from `/srv/cbvps/admin` (root-owned, so the service can't change its own code). The server's first long-running process of its own. C2 (static, no Node process) still holds for the landing page |
-| A4 | **No privilege in the web process:** it runs as the system account `cbvps-admin` (no password, no shell, no sign-in; a member of `systemd-journal` so it can read logs), locked down in its unit (suggested: `NoNewPrivileges`, `ProtectSystem=strict`, `PrivateTmp`, write access to the spool folder only). It has no `sudo` rule. It can't read a project's clone, state or env file |
-| A5 | **Actions go through request files:** to act, the admin writes one small file into `/var/spool/cbvps-admin/`. A root path unit (`cbvps-admin-run.path`) starts `cbvps-admin-run.service`, which runs the engine's request handler: it validates each request and runs the engine. Format and checks: §3.3 |
-| A6 | **The engine writes what the page reads:** for each project and the server repo, a root-owned, world-readable folder `/var/lib/cbvps/status/<name>/` holding a snapshot, the deploy history and a `running` marker (§3.1, §3.2). The admin reads only these files; it asks systemd for service state, runs the health check and reads host numbers itself, live on each page load |
-| A7 | **History:** the engine appends one line per deploy, rollback or restart, whoever started it (the timer, a person, the admin), and keeps the last 20 per project. A timer pass that finds nothing to deploy writes nothing. The full output stays in the journal |
-| A8 | **Status shown:** per project: a link to its site (`<name>.<DOMAIN>`, from `host/host.conf`, host.md H2; the landing page for the server repo; none for a project that is parked or not deployed yet), service state and since when, the live health check, the deployed commit (hash, subject, date), the branch, how many commits are waiting, the `hold` and `failed` markers, and whether a deploy is queued or running. A static project shows that it has no service, in place of the service state and health check, and a parked project shows since when it is parked. For the server: disk, memory, load, uptime, whether a reboot is pending, and when the deploy timer last ran |
-| A9 | **Actions:** per project, **Fetch and deploy** (`deploy <name>`: fetches the branch and runs the full deploy on its newest commit, and releases a hold), **Redeploy current commit** (`deploy <name> --current`: the same full run on the commit that is checked out, with no fetch; a hold stays), **Restart** (A10) and **Roll back** to a chosen commit (`deploy <name> <commit>`, which sets a hold). For the server repo, **Fetch and deploy** (`deploy cbvps`) only. A static project (host.md H24) and a parked one (H23) have no **Restart**, having no service running; either deploy brings a parked project back. (Was: one **Redeploy**, which fetched, though its name said otherwise.) Nothing else: no stop or disable, no parking, no env editing, no `add-site`, no retiring, nothing on the host |
-| A10 | **Restart:** a new engine command, `deploy <name> --restart`: waits for the deploy lock, restarts `<name>.service` only (not the project's other units), runs the same health check, and writes a `restart` line to the history. No hooks, no checkout, no marker changes |
-| A11 | **The branch is shown, never changed.** It stays in the project's `deploy/site.conf` (H13). Changing it from the page was considered and dropped |
-| A12 | **One request per project at a time:** a request waits for the deploy lock, as `deploy` by hand does. While a project has a request queued or a deploy running, the page shows that in place of its buttons, and a second request is refused |
-| A13 | **The server repo is part of the server:** the first card, **Server**, holds the landing page's link, the host's numbers (A8) and the server repo's deploy: its commit, its `failed` marker, its own history, and the `cbvps-deploy` log. No restart and no rollback: H18 says to revert on `master`. The page calls it **Server**, never `cbvps`, which stays its name in the engine, the URLs, the request files and `deploy cbvps`. (Was: a host section, then a `cbvps` row of its own.) |
-| A14 | **No script in the browser:** server-rendered HTML and plain forms, with the landing page's headers (C6: `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'`, `nosniff`, `Referrer-Policy: same-origin`) plus `Cache-Control: no-store`. No `<script>`, `<style>`, `style=` or `on*=`. A page showing a queued or running deploy reloads itself with `<meta http-equiv="refresh">` every few seconds until it finishes |
-| A15 | **Request checks:** every request's `Host` must be `localhost` or `127.0.0.1` (any port), which stops DNS rebinding. Actions are `POST` only, and the `Origin` header must be present and match the `Host`, which stops another site posting through an open tunnel. Anything else gets a 403 and changes nothing. Everything from a repo or a log (commit subjects, log lines) is HTML-escaped |
-| A16 | **Confirm pages:** every action goes through a page saying exactly what will run (for a deploy: from which commit to which, or for a redeploy which commit it stays on, and that backup, install, test, migrate and restart run), with one button that posts it. Restart too |
-| A17 | **Rollback picks from a list:** the project's history entries and the branch's last 20 commits, each with its subject. No typed hash |
-| A18 | **Logs:** for each project, every unit the engine installed for it (the main service by default), as the last 100, 500 or 2000 lines with a refresh; no live tail, no search, no Caddy logs (access logs are off, H7). Each history entry links to the deploy journal for the time it ran (§3.4). The journal keeps 30 days (H6) |
-| A19 | **No alerts:** the page shows a failure when it is opened; nothing emails or pings. A later alert would read the history |
-| A20 | **Layout and tests:** `admin/` in this repo (`Server.js` and its modules, `css/Admin.css`); units and config in `engine/` or `host/`, installed through `engine/files` (H12). `test/Admin.test.js` with `node:test`. `npm run preview:admin` serves it locally with made-up projects. The server takes a socket path or a port, since Windows has no Unix sockets: the tests and the preview use a port on `127.0.0.1` |
-| A21 | **The admin can't break deploys:** the engine never depends on it. Until `cbvps-setup` has made the `cbvps-admin` account, the server repo's deploy installs the unit files but skips enabling them, with one line saying to run `sudo cbvps-setup`. Once the account exists, the deploy enables the units and restarts `cbvps-admin.service` when the commit changed anything under `admin/` or its unit. `cbvps-setup` also turns the units on once it has made the account, so the page works without waiting for the server repo's next commit |
+| A1 | **Purpose:** what needs the owner comes first. Whatever is fine takes one line; a fact that says nothing is left out |
+| A2 | **Two ways in, two services, the same code:** `cbvps-admin.service` listens on `/run/cbvps-admin/admin.sock`, which only the `cbvps-admin` group opens: `ADMIN_USER` is in it, and reaching it takes SSH, so it asks for nothing more. `cbvps-admin-web.service` listens on `/run/cbvps-web/web.sock`, which the `cbvps-web` group opens: Caddy is in that one, and never in `cbvps-admin`. Sockets, not ports: every project's app can reach a port on `127.0.0.1` |
+| A3 | **Node built-ins only, no packages**, run in place from `/srv/cbvps/admin`, which is root's, so the page can't change its own code |
+| A4 | **No privilege:** both run as `cbvps-admin` (no password, shell or `sudo` rule; reads the journal and the deploys' logs), locked down in their units. They can write the spool folder and `/var/lib/cbvps-admin`, nothing else, and send nothing off the server |
+| A5 | **Actions are request files** ([formats.md](formats.md) §3), which the engine checks and runs as root (H21). The page runs nothing itself |
+| A6 | **It reads files, not projects:** the status folder, the monitor's files and the deploys' logs. Nothing about the server is built in: its domain, environment and settings are in `cbvps`'s snapshot. It can't read a clone, a project's data, an env file or `host.conf` |
+| A8 | **Health and usage are the monitor's.** When a project's file is missing or more than 5 minutes old, the page asks systemd and the health path itself, and says the monitor has stopped |
+| A9 | **Actions:** a project has Deploy, Redeploy, Restart, Park, Roll back, and Auto update on or off. The server has Upgrade, Back up now, and Auto update. A static project has no Restart; a parked one has only the deploys, which bring it back. A hold and auto update off are said apart: the next deploy releases a hold, and never turns auto update on (H33) |
+| A11 | **Settings are shown, not changed:** the branch, the channel, the environment. A project's own settings are listed by name as set, empty or missing, never with a value |
+| A12 | **One request per project at a time.** While one is queued or running the page shows that, with the log so far, in place of the buttons; a second is refused |
+| A13 | **cbvps itself is "Server"** on the page; `cbvps` is its name in URLs, files and commands |
+| A14 | **Plain pages:** rendered on the server, plain forms, no inline script or style. `Content-Security-Policy: default-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'`, and `no-store`. The one script is `js/Passkeys.js`, on the pages that ask for a passkey; over SSH there is none. Everything from a repo, a log or a file is escaped, and characters that hide or reorder text are dropped. Links go only to the projects' sites and to `https://github.com/`. While something runs the page reloads itself with `<meta http-equiv="refresh">` |
+| A15 | **Every request's `Host` is checked:** exactly `admin.<DOMAIN>` on the web, `localhost` or `127.0.0.1` over SSH (which stops DNS rebinding). Every `POST` must carry an `Origin` that is this page's own. Anything else is a 403 that says nothing about the server |
+| A16 | **Every action has a confirm page** that says exactly what will run, with one button |
+| A17 | **Roll back picks from a list:** the commits in the history and the branch's last 20, without the one deployed. No typed hash |
+| A18 | **Logs:** each deploy's own file, named by its history line; a v1 line has none. The last 512 KB of a long one is shown. A unit's log is the journal's last 100, 500 or 2000 lines, for the project's own units only |
+| A19 | **It sends no alerts:** the monitor does (H34) |
+| A20 | **Tests and preview:** `test/Admin.test.js` and `test/Passkeys.test.js` run on a port on `127.0.0.1` against a throwaway root; `npm run preview:admin` serves made-up projects in every state. After `--`: `--web` for the web page with passkeys, `--production`, `--calm` for nothing wrong |
+| A21 | **It can't break deploys:** the engine never depends on it |
+| A22 | **`PRODUCTION` is on every page of a production server**, in red across the top and in the title, and again on each confirm page |
+| A23 | **On the web, nothing without a passkey** (§3): no password to guess, phish or reuse. `ADMIN_ACCESS=ssh` turns it off: the engine stops the service, and the page refuses everything |
+| A24 | **One owner, many devices.** Every passkey can do everything. The first is added with a link from `sudo cbvps admin-link`, the next ones from `/devices` too. The last can't be removed on the web, only over SSH, and SSH always gets back in |
+| A25 | **A risky action asks for the passkey again** when it is more than 5 minutes since the last time: rolling back, parking, and everything on `/devices`; on a server not known to be `staging`, every action. Over SSH it never asks |
 
-## 2. What the Page Shows
-Suggested routes; the content of each is fixed by §1.
+## 2. The Pages
+`<name>` is `cbvps` or a project in `/etc/cbvps/sites`, checked before it touches a path or a command.
 
-| Route | Shows |
+| Route | |
 |---|---|
-| `GET /` | The Server card (A13), then one card per project in `/etc/cbvps/sites` order: state, health, commit, branch, waiting, markers, the last history entry, and links to its page |
-| `GET /project/<name>` | Everything in A8 for one project, its history (20), its buttons or its queued/running state (A12), the rollback list (A17), its units |
-| `GET /project/<name>/logs?unit=…&lines=…` | A18. `unit` must be in the project's `units` file; `lines` one of the three sizes |
-| `GET /project/<name>/deploy-log?at=…` | The deploy journal for one history entry (§3.4) |
-| `GET /project/<name>/confirm?action=…&commit=…` | A16 |
-| `POST /project/<name>/action` | Writes the request (§3.3), then redirects to the project's page |
-| `GET /css/Admin.css` | The stylesheet. Same look as the landing page (C10): system fonts, light or dark with the system setting |
+| `GET /` | How many are down, failed and healthy. **Needs attention**, worst first: projects down, a failed or missed backup, failed deploys, the disk, the timer or monitor stopped, a reboot or security updates due, certificates ending, missing settings, a new version. A row per project, problems first. The server's numbers |
+| `GET /project/<name>` | What is wrong, with the end of the log; what is deployed and what waits, with GitHub's compare link; uptime by day, response time, outages, memory, CPU, restarts, disk, certificate; the actions; the rollback list; settings by name; the last 20 deploys |
+| `GET /project/cbvps` | The server: version, channel, environment, backups, alerts, its numbers, its own deploys |
+| `GET /project/<name>/logs?unit=&lines=` | A18 |
+| `GET /project/<name>/deploy-log?log=<file>` | A18: only a file that project's history names |
+| `GET /project/<name>/confirm?action=&value=` | A16. `value` is the commit of `rollback`, or `on` or `off` for `auto-update` |
+| `POST /project/<name>/action` | `action` and `value`: writes the request |
+| `GET /devices`, `/devices/confirm`, `POST /devices/action` | The passkeys: add (`link`), `remove`, `sign-out` everywhere |
 
-`<name>` is checked against `NAME_PATTERN` (`^[a-z][a-z0-9-]*$`) and must be `cbvps` or in `/etc/cbvps/sites`, the list the request handler checks too, before it touches a path or a command. A listed project with no status folder yet shows as such; a status folder left by a retired project isn't reachable. `cbvps` uses the same routes with its smaller set of actions.
+Only on the web: `/sign-in`, `/enroll` and `/check`, each with a `POST` and a `POST …/challenge`, and `POST /sign-out`. Without a session everything but the first two, the stylesheet, the script and the icon goes to `/sign-in`.
 
-## 3. Formats
-All are text, one fact per line, read as text and never run, like `site.conf`. Every path goes through `CBVPS_ROOT` in the engine and in the admin, so the tests can't touch the real server.
+## 3. Getting In on the Web
 
-### 3.1 The status folder
-`/var/lib/cbvps/status/<name>/`, mode `755`, files `644`, all root-owned. The engine rewrites `snapshot`, `commits` and `units` for every project on every timer pass (including a project on hold, and one with nothing to deploy) and after every deploy, rollback and restart. Each is written to a new file and renamed into place, so the admin never reads half a file.
+### 3.1 Adding a device
+`sudo cbvps admin-link` (it runs `admin/EnrollLink.js`), or **Add a device** on `/devices`, gives `https://admin.<DOMAIN>/enroll#<token>`. The token is 256 random bits, works once, for 15 minutes, and a newer link replaces it. It is after the `#`, so no server or log sees it in an address, and the script takes it out of the address bar. Only its SHA-256 is kept. **Whoever opens the link first gets in**, so it goes only to a device of the owner's.
 
-**`snapshot`:** `KEY=value` lines.
+A passkey is made for the site `admin.<DOMAIN>`, so none of the projects' sites can ask for it, and it works nowhere else: after `DOMAIN` changes, each device needs a new link.
+
+### 3.2 What is checked
+`admin/WebAuthn.js`, with `node:crypto`. All must hold, for adding a passkey and for signing in:
+- The challenge is one this process made in the last 2 minutes, for this purpose (adding with this link, signing in, confirming in this session), and wasn't used before
+- The browser says the page was exactly `https://admin.<DOMAIN>`, not framed by another site; the authenticator says the site was `admin.<DOMAIN>`
+- A person was there and was verified, by PIN, fingerprint or face: a stolen key alone isn't enough
+- Adding: the key is ES256, EdDSA or RS256, and is the one the authenticator reported. Which make of authenticator it is isn't asked (no attestation)
+- Signing in: the signature, with the key kept for that passkey; and, when the authenticator counts its uses, that the count went up, or it may be a copy
+
+### 3.3 Sessions
+A cookie, `__Host-cbvps`: `Secure`, `HttpOnly`, `SameSite=Strict`, 256 random bits. The process keeps only its SHA-256, in memory, so a restart signs everyone out. A session ends after 12 hours unused, after 7 days, on signing out, when its passkey is removed and when everyone is signed out, on either service.
+
+A challenge takes no memory until a passkey has answered it: it carries its time and a signature by a key only the process has. So asking for thousands does nothing.
+
+After signing in, `next` leads only to a path on this page.
+
+### 3.4 What is kept
+`/var/lib/cbvps-admin`, `700`, the page's own, shared by both services. There is nothing secret in it: public keys and hashes. It must still not be writable by anything else, since a key added here gets in.
+
+| | |
+|---|---|
+| `passkeys/<sha256 of the id>.json` | the public key, its name and when it was added |
+| `used/<the same>.json` | its count and when it was last used |
+| `links/<sha256 of the token>.json` | when the link runs out |
+| `signed-out` | changes when everyone is signed out |
+
+### 3.5 Who could do what
+| Who | |
+|---|---|
+| Anyone on the internet | Sees a sign-in page. Bodies, headers, times, connections and the service's memory are bounded. Nothing is locked out by failed attempts, so nobody can lock the owner out |
+| A phishing site | Nothing: a passkey answers only its own site |
+| Another site in the owner's browser | Can't send an action (`SameSite`, `Origin`), frame the page or be followed to from `next` |
+| A project's site or app on this server | Its site is a different origin and can't set the cookie. Its app runs as another account, so it opens neither socket and reads neither the logs nor the passkeys |
+| A repo's author, through commit text or hook output | It is escaped, in pages that allow no inline script |
+| Someone with an unlocked, signed-in device | Sees everything; on staging can also do every action but rolling back, parking and changing devices. Those need the passkey's PIN or finger. Remove the device or sign out everywhere, from another one or over SSH |
+| Whoever takes over the page's process | Can ask the engine for anything in A9, read the logs, and add a passkey. Not root, and nothing outside those requests. The two services share an account, so taking over either is the same |
+| Whoever has the SSH key | Has the server already |
+
+What is logged (`journalctl -u cbvps-admin-web`): sign-ins and changes to devices, by the device's name, and refused passkeys, at most one a minute. Never a token, a cookie or a credential.
+
+## 4. Reaching It over SSH
+For when the web page is off, or no passkey is at hand. Copy `servers.conf.example` to `servers.conf` and put the servers in it (H38), then:
 ```
-NAME=dndsheets
-COMMIT=<40 hex>            what is checked out
-COMMIT_DATE=<ISO 8601>
-SUBJECT=<the commit's subject line>
-BRANCH=master              from site.conf at that commit (branch_at)
-PORT=3001
-HEALTH_PATH=/healthz
-STATIC=<1, or empty>        1 for a static project, which has no PORT or HEALTH_PATH (host.md H24)
-WAITING=0                  commits on origin/BRANCH that aren't deployed
-HOLD=<40 hex, or empty>
-PARKED=<ISO 8601, UTC, or empty>   when it was parked (host.md H23)
-FAILED=<40 hex, or empty>
-UPDATED=<ISO 8601, UTC>    when the engine wrote this
+npm run admin                   the first server in servers.conf
+npm run admin -- production     that one
 ```
-The server repo's snapshot has no `PORT`, `HEALTH_PATH`, `STATIC`, `HOLD` or `PARKED`.
-
-**`commits`:** the last 20 commits of `origin/BRANCH`, newest first: `<40 hex><TAB><ISO date><TAB><subject>`.
-
-**`units`:** the unit names from the project's `installed` list (`dndsheets.service`, `dndsheets-backup.timer`, …), one per line. For `cbvps`: the units in `engine/files`, `cbvps-deploy.service` first, which is its default log.
-
-Times the engine writes (`UPDATED`, `running`, the history) are UTC, `2026-12-19T10:00:00Z`; commit dates are git's `%cI`. Tabs and carriage returns in a subject are written as spaces. A `running` marker left by a killed run or a reboot is removed by the next run that takes the deploy lock.
-
-**`running`:** exists only while the engine is working on the project: `<action><TAB><trigger><TAB><ISO start time>`. Written when a deploy, rollback or restart actually starts (after the timer's "nothing to do" checks), removed by the exit trap.
-
-### 3.2 The history
-`/var/lib/cbvps/status/<name>/history`, oldest first, the last 20 lines kept. Tab-separated:
+It opens the tunnel, waits until it answers and opens the browser. Ctrl+C closes it; `PORT` changes the port on this computer. By hand:
 ```
-<ISO start time, UTC>  <trigger>  <action>  <from>  <to>  <result>  <step>  <seconds>
+ssh -N -L 127.0.0.1:8081:/run/cbvps-admin/admin.sock <ADMIN_USER>@<DOMAIN>
 ```
-- **trigger:** `timer`, `hand` (`deploy` in a terminal) or `admin` (a request file). The engine decides it, not the units: `--auto` is `timer`, `--requests` is `admin`, anything else `hand`; it passes it to the processes it starts in `CBVPS_TRIGGER`
-- **action:** `deploy`, `redeploy` (`--current`), `rollback`, `restart` or `park` (host.md H23); from and to are the same for a redeploy, a restart and a park
-- **from, to:** full commit hashes
-- **result:** `ok` or `failed`
-- **step:** empty on `ok`; otherwise where it stopped: `check`, `backup`, `checkout`, `install`, `test`, `migrate`, `files`, `restart` or `health` (host.md §4's steps). For the server repo: `test` or `files`
-- **seconds:** how long it took
-
-The history lives here, not in `/var/lib/<name>/deploy/` beside `hold` and `failed`, so the admin reads one root-owned folder and no project folder's permissions change.
-
-### 3.3 Request files
-`/var/spool/cbvps-admin/<name>`: the folder is owned by `cbvps-admin`, mode `700`, and `cbvps-setup` makes it. The file is named for the project (or `cbvps`), which is what makes it one request per project (A12): the admin creates it exclusively and treats "already exists" as "already queued". It writes the line to `.<name>.<random>` first, then links that to `<name>` (`EEXIST` is "already queued") and removes the temporary name, so a request appears whole and at once. Names starting with a dot start nothing (`cbvps-admin-run.path` watches `/var/spool/cbvps-admin/[a-z]*`) and the handler leaves them alone. One line, ending in a newline, and nothing else:
-```
-deploy                     fetch and deploy; the only one the file named cbvps may hold
-redeploy                   the current commit again (--current)
-restart
-rollback <40 hex>
-```
-The handler is a new engine mode, `deploy.sh --requests` (host.md H21), started as root by `cbvps-admin-run.service`. The folder is writable by an unprivileged account, so the handler trusts nothing in it. For each entry it:
-1. Skips anything that isn't a regular file owned by `cbvps-admin` (never following a symlink), whose name is `cbvps` or a name in `/etc/cbvps/sites`
-2. Reads at most the first line and matches it against the four exact forms above; nothing from the file reaches a command line except a name already matched against the sites list and a commit matched as 40 hex digits
-3. Runs the engine for a valid request, as `deploy` by hand would, with the trigger `admin`; an invalid one is logged by its name and the reason, never its content, and dropped
-4. Deletes the entry when the action has finished, whatever the result and valid or not, so a bad request can't retrigger the path unit forever; it repeats until no entry is left
-
-The read is bounded and under a timeout, so a file swapped for a FIFO can't hang it. Bash can't open a file without following a symlink, so one swapped in between the check and the read would be read once: it is still matched against the four forms and never logged.
-
-The page's states (A12): the request file exists and `running` doesn't: **queued**; `running` exists: **running**, with the action and who started it.
-
-### 3.4 Deploy logs
-Deploys by the timer log to `cbvps-deploy`; deploys from the admin log to `cbvps-admin-run`. Hook output isn't prefixed with the project's name, but deploys run one at a time under the lock, so a history entry's start time and its seconds pick out exactly its lines: `journalctl -u cbvps-deploy -u cbvps-admin-run --since … --until …`. A deploy by `hand` printed to the terminal it ran in, so its history entry has no log link; the page says so.
-
-## 4. Reaching It
-From this repo on the PC:
-```
-npm run admin
-```
-It opens the tunnel below, to the account and domain in `host/host.conf`, waits until it answers, and opens `http://localhost:8081` in the browser. The tunnel stays up while it runs; Ctrl+C closes it. `PORT` changes the port on the PC. It is the same tunnel as by hand, so A2 is unchanged: the page is still reached only through SSH.
-
-By hand:
-```
-ssh -L 8081:/run/cbvps-admin/admin.sock cbacon@129.121.161.74
-```
-then open `http://localhost:8081`. Or once, in `~/.ssh/config` on the PC, so a plain `ssh cbvps` opens the tunnel:
-```
-Host cbvps
-  HostName 129.121.161.74
-  User cbacon
-  LocalForward 8081 /run/cbvps-admin/admin.sock
-```
-The admin account must sign out and in once after `cbvps-setup` adds it to the `cbvps-admin` group.
-
-## 5. Build Order
-Four pieces, each its own branch and pull request, each leaving the live server working. Every piece: update the decision tables it touches in [host.md](host.md) in the same pull request (listed below), keep `CLAUDE.md`'s layout and commands current, and run `npm test` before each commit. The engine runs as root on the live server and its tests run there before it installs, so every new behaviour gets an `Engine.test.js` test against `test/support/FakeServer.js`.
-
-### Piece 1: the engine records what it does (`feature/deploy-history`)
-- `deploy.sh` writes the status folder (§3.1) and the history (§3.2) for projects and for the server repo; the `running` marker; the trigger
-- `deploy <name> --restart` (A10)
-- `deploy` with no name also prints each project's last history entry
-- **host.md:** H16 gains the status folder and history; H18 gains `--restart`; §4's "Results are in the journal only" is corrected
-- **Done when:** tests cover a successful deploy, a failure at a hook (the right `step`), a rollback, a restart, a timer pass with nothing to do (no history line, snapshot still refreshed), the 20-line limit, and the server repo's own history; a deploy on the live server leaves the files in place
-- **By hand on the server:** nothing; the timer installs it
-
-### Piece 2: the read-only page (`feature/admin-page`)
-- `admin/Server.js` and its modules: the overview and project pages (§2) without buttons or logs; the host section; A14 and A15's `Host` check
-- `cbvps-admin.service` through `engine/files`; the engine enables and restarts it per A21
-- `cbvps-setup` makes the `cbvps-admin` account (in `systemd-journal`), adds `ADMIN_USER` to its group, and makes the spool folder
-- `test/Admin.test.js`, running on Windows too: it serves from a status folder under a throwaway root, with stand-ins for the commands the admin runs. `scripts/` gains the preview and `package.json` gains `preview:admin`
-- **host.md:** H11 gains the account, group and spool folder; H12 gains the admin's units. `CLAUDE.md`: the layout and commands
-- **Done when:** the preview shows made-up projects in every state (up, down, on hold, failed, never deployed); a request with a foreign `Host` gets a 403; the page works with a status folder missing or half-written
-- **By hand on the server:** `sudo cbvps-setup` once, then sign out and in, then §4
-
-### Piece 3: logs (`feature/admin-logs`)
-- The log view (A18) and the deploy-log view (§3.4). The unit name and line count are checked against the `units` file and the three sizes before `journalctl` runs; arguments are passed as an array, never through a shell
-- **Done when:** tests cover a unit that isn't the project's (refused), escaping of a log line containing HTML, and a `hand` entry showing no link
-- **By hand on the server:** nothing
-
-### Piece 4: actions (`feature/admin-actions`)
-- The confirm pages (A16), the rollback list (A17), `POST` with A15's `Origin` check, writing the request file, and the queued and running states (A12) with the refresh
-- The engine's request handler (§3.3), `cbvps-admin-run.path` and `.service` through `engine/files`, enabled per A21
-- **host.md:** H12 gains the two units; a new decision for the request handler, pointing here
-- **Done when:** engine tests cover each of the four requests, and each way a request can be bad (a symlink, a file not owned by the admin account, an unknown name, a malformed line, a commit that isn't hex, extra lines), all dropped with nothing run; admin tests cover a second request refused, a `POST` with a missing or foreign `Origin` refused, and a `GET` to the action route changing nothing
-- **By hand on the server:** nothing new; try a restart of one project first, then a redeploy
-
-## 6. Open Decisions
-None.
+then open `http://localhost:8081`. The admin account must sign out and in once after setup adds it to the `cbvps-admin` group.

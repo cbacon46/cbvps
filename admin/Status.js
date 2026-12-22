@@ -1,20 +1,25 @@
 // @ts-check
-// Reads what the engine writes (admin.md §3.1, §3.2) and the request files the admin writes (§3.3). Everything is read
-// as text, never run, and checked line by line: a missing, half-written or garbled file gives "not known", never an
-// error, so a page always renders.
+// Reads what the engine writes (formats.md §1) and the request files the admin writes (§3). Everything is read as
+// text, never run, and checked line by line: a missing, half-written or garbled file gives "not known", never an error,
+// so a page always renders.
 import { lstat, readFile } from 'node:fs/promises';
 import { NAME_PATTERN, SERVER_NAME } from './Paths.js';
 
 /** A file bigger than this isn't one the engine wrote; only its start is read. */
 const MAX_FILE = 64 * 1024;
-/** The engine keeps 20 history lines (A7) and 20 commits (§3.1). */
+/** The engine keeps 20 history lines and 20 commits (formats.md §1). */
 export const HISTORY_SIZE = 20;
 const HEX40 = /^[0-9a-f]{40}$/;
 const UTC_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
 /** Unit names from `units`: a letter or digit first, so none can be read as an option. */
 const UNIT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9@._-]{0,200}$/;
 const TRIGGERS = ['timer', 'hand', 'admin'];
-const ACTIONS = ['deploy', 'redeploy', 'rollback', 'restart', 'park'];
+const ACTIONS = ['deploy', 'redeploy', 'rollback', 'restart', 'park', 'restore'];
+/** A deploy's log (formats.md §2): checked before it is used in a path. */
+export const LOG_PATTERN = /^\d{8}T\d{6}Z-\d+\.log$/;
+const HOST_PATTERN = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/;
+/** The only addresses the page links to besides the sites: a repo on GitHub. */
+const REPO_PATTERN = /^https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9_-][A-Za-z0-9._-]*?)(?:\.git)?\/?$/;
 
 /**
  * @typedef {object} Snapshot
@@ -30,27 +35,47 @@ const ACTIONS = ['deploy', 'redeploy', 'rollback', 'restart', 'park'];
  * @property {string | null} hold
  * @property {string | null} failed
  * @property {string | null} updated
+ * @property {string | null} title
+ * @property {string | null} site its host name
+ * @property {boolean} isPrivate behind a password (host.md H25)
+ * @property {string | null} repoUrl https://github.com/<owner>/<repo>, or null
+ * @property {boolean | null} autoUpdate host.md H33; null when not known
+ * @property {string | null} needs why it can't be deployed at all
+ * @property {number | null} disk bytes
+ * @property {string | null} version the rest are cbvps's own
+ * @property {string | null} latest a newer version its channel offers
+ * @property {string | null} channel
+ * @property {'staging' | 'production' | null} environment
+ * @property {string | null} domain
+ * @property {'web' | 'ssh' | null} adminAccess
+ * @property {boolean} backups set up
+ * @property {boolean} alerts set up
+ * @property {boolean} setupNeeded
  *
  * @typedef {{ hash: string, date: string, subject: string }} Commit
  *
  * @typedef {object} HistoryEntry
  * @property {string} start ISO 8601, UTC
  * @property {'timer' | 'hand' | 'admin'} trigger
- * @property {'deploy' | 'redeploy' | 'rollback' | 'restart' | 'park'} action
+ * @property {string} action one of ACTIONS
  * @property {string} from
  * @property {string} to
  * @property {'ok' | 'failed'} result
  * @property {string} step
  * @property {number} seconds
+ * @property {'' | 'rolled-back' | 'kept'} note what the engine did when the health check failed
+ * @property {string} log its file, or empty (a line from v1)
  *
  * @typedef {{ action: string, trigger: string, start: string }} Running
  *
  * @typedef {object} ProjectStatus
  * @property {string} name
- * @property {boolean} isServer the server repo's row (A13)
+ * @property {boolean} isServer cbvps itself (A13)
  * @property {Snapshot | null} snapshot null when the engine hasn't written one yet
  * @property {Commit[]} commits newest first
  * @property {string[]} units
+ * @property {Array<{ name: string, state: 'set' | 'empty' | 'missing' }>} settings names only: a value is never here
+ * @property {{ at: string, ok: boolean, detail: string } | null} backup the last run; cbvps's own only
  * @property {HistoryEntry[]} history newest first
  * @property {Running | null} running
  * @property {boolean} queued a request file is waiting
@@ -76,7 +101,7 @@ function lines(text) {
 
 /**
  * The projects in /etc/cbvps/sites, in order, as the engine reads them: `#` comments and blank lines skipped, names
- * that don't match NAME_PATTERN skipped, each once. The server repo has its own row, so its name is skipped too.
+ * that don't match NAME_PATTERN skipped, each once. cbvps has a page of its own, so its name is skipped too.
  * @param {import('./Paths.js').Paths} paths
  */
 export async function readSites(paths) {
@@ -91,7 +116,7 @@ export async function readSites(paths) {
 }
 
 /**
- * `KEY=value` lines (§3.1). Values are checked one by one: a bad value is null, the rest still show.
+ * `KEY=value` lines (formats.md §1). Values are checked one by one: a bad value is null, the rest still show.
  * @param {string} text
  * @returns {Snapshot}
  */
@@ -116,6 +141,10 @@ export function parseSnapshot(text) {
     return /^\d+$/.test(value) && parsed >= min && parsed <= max ? parsed : null;
   };
   const healthPath = values.get('HEALTH_PATH') ?? '';
+  const repo = REPO_PATTERN.exec(values.get('REPO_URL') ?? '')?.[1];
+  const diskKb = number('DISK_KB', 0, 2 ** 42);
+  const environment = values.get('ENVIRONMENT');
+  const access = values.get('ADMIN_ACCESS');
   return {
     commit: hash('COMMIT'),
     commitDate: plain('COMMIT_DATE'),
@@ -130,11 +159,27 @@ export function parseSnapshot(text) {
     hold: hash('HOLD'),
     failed: hash('FAILED'),
     updated: plain('UPDATED'),
+    title: plain('TITLE'),
+    site: HOST_PATTERN.test(values.get('SITE') ?? '') ? plain('SITE') : null,
+    isPrivate: values.get('PRIVATE') === '1',
+    repoUrl: repo ? `https://github.com/${repo}` : null,
+    autoUpdate: values.get('AUTO_UPDATE') === 'on' ? true : values.get('AUTO_UPDATE') === 'off' ? false : null,
+    needs: plain('NEEDS'),
+    disk: diskKb === null ? null : diskKb * 1024,
+    version: plain('VERSION'),
+    latest: plain('LATEST'),
+    channel: plain('CHANNEL'),
+    environment: environment === 'staging' || environment === 'production' ? environment : null,
+    domain: HOST_PATTERN.test(values.get('DOMAIN') ?? '') ? plain('DOMAIN') : null,
+    adminAccess: access === 'web' || access === 'ssh' ? access : null,
+    backups: values.get('BACKUPS') === '1',
+    alerts: values.get('ALERTS') === '1',
+    setupNeeded: values.get('SETUP_NEEDED') === '1',
   };
 }
 
 /**
- * `<hash>\t<date>\t<subject>` lines, newest first (§3.1).
+ * `<hash>\t<date>\t<subject>` lines, newest first (formats.md §1).
  * @param {string} text
  * @returns {Commit[]}
  */
@@ -150,7 +195,7 @@ export function parseCommits(text) {
 }
 
 /**
- * One unit name per line (§3.1).
+ * One unit name per line (formats.md §1).
  * @param {string} text
  */
 export function parseUnits(text) {
@@ -158,7 +203,7 @@ export function parseUnits(text) {
 }
 
 /**
- * Tab-separated lines, oldest first in the file (§3.2); returned newest first. A line that doesn't fit is skipped.
+ * Tab-separated lines, oldest first in the file (formats.md §1); returned newest first. A line that doesn't fit is skipped.
  * @param {string} text
  * @returns {HistoryEntry[]}
  */
@@ -167,8 +212,9 @@ export function parseHistory(text) {
   const entries = [];
   for (const line of lines(text)) {
     const fields = line.split('\t');
-    if (fields.length !== 8) continue;
-    const [start, trigger, action, from, to, result, step, seconds] = fields;
+    // Ten fields; eight in a line from v1, which has no note and no log.
+    if (fields.length !== 10 && fields.length !== 8) continue;
+    const [start, trigger, action, from, to, result, step, seconds, note = '', log = ''] = fields;
     if (!UTC_TIME.test(start) || Number.isNaN(Date.parse(start))) continue;
     if (!TRIGGERS.includes(trigger) || !ACTIONS.includes(action)) continue;
     if (!(from === '' || HEX40.test(from)) || !(to === '' || HEX40.test(to))) continue;
@@ -177,42 +223,48 @@ export function parseHistory(text) {
     entries.push({
       start,
       trigger: /** @type {HistoryEntry['trigger']} */ (trigger),
-      action: /** @type {HistoryEntry['action']} */ (action),
+      action,
       from,
       to,
       result,
       step,
       seconds: Number(seconds),
+      note: note === 'rolled-back' || note === 'kept' ? note : '',
+      log: LOG_PATTERN.test(log) ? log : '',
     });
   }
   return entries.slice(-HISTORY_SIZE).reverse();
 }
 
 /**
- * Start times are to the second, so deploys in quick succession share one (a timer pass, then a rollback by hand).
- * A link to an entry names its start and which of the entries with that start it is, counted from the oldest, which
- * stays the same as new lines are added.
- * @param {HistoryEntry[]} history newest first
- * @param {number} index the entry's place in it
+ * `<NAME>\tset|empty|missing` lines (formats.md §1).
+ * @param {string} text
  */
-export function entryNumber(history, index) {
-  const { start } = history[index];
-  return history.slice(index).filter((entry) => entry.start === start).length;
+export function parseSettings(text) {
+  /** @type {ProjectStatus['settings']} */
+  const settings = [];
+  for (const line of lines(text)) {
+    const [name, state, ...rest] = line.split('\t');
+    if (rest.length > 0 || !/^[A-Za-z_][A-Za-z0-9_]{0,100}$/.test(name)) continue;
+    if (state !== 'set' && state !== 'empty' && state !== 'missing') continue;
+    settings.push({ name, state });
+  }
+  return settings.slice(0, 200);
 }
 
 /**
- * The entry a deploy-log link names (entryNumber), or undefined.
- * @param {HistoryEntry[]} history newest first
- * @param {string} start
- * @param {number} number 1 for the oldest entry with that start
+ * `<time>\tok|failed\t<detail>` (formats.md §1): the last backup, or null when there is none to speak of.
+ * @param {string} text
+ * @returns {ProjectStatus['backup']}
  */
-export function findEntry(history, start, number) {
-  const same = history.filter((entry) => entry.start === start).reverse();
-  return same[number - 1];
+export function parseBackup(text) {
+  const [at = '', result, ...detail] = (lines(text)[0] ?? '').split('\t');
+  if (!UTC_TIME.test(at) || (result !== 'ok' && result !== 'failed')) return null;
+  return { at, ok: result === 'ok', detail: detail.join(' ') };
 }
 
 /**
- * `<action>\t<trigger>\t<start>` (§3.1). A marker that is there but garbled still means "running".
+ * `<action>\t<trigger>\t<start>` (formats.md §1). A marker that is there but garbled still means "running".
  * @param {string} text
  * @returns {Running}
  */
@@ -246,10 +298,12 @@ async function exists(path) {
  */
 export async function readProject(paths, name) {
   const folder = paths.status(name);
-  const [snapshot, commits, units, history, running, queued] = await Promise.all([
+  const [snapshot, commits, units, settings, backup, history, running, queued] = await Promise.all([
     readText(`${folder}/snapshot`),
     readText(`${folder}/commits`),
     readText(`${folder}/units`),
+    readText(`${folder}/settings`),
+    name === SERVER_NAME ? readText(`${folder}/backup`) : Promise.resolve(null),
     readText(`${folder}/history`),
     readText(`${folder}/running`),
     exists(paths.request(name)),
@@ -260,6 +314,8 @@ export async function readProject(paths, name) {
     snapshot: snapshot === null ? null : parseSnapshot(snapshot),
     commits: commits === null ? [] : parseCommits(commits),
     units: units === null ? [] : parseUnits(units),
+    settings: settings === null ? [] : parseSettings(settings),
+    backup: backup === null ? null : parseBackup(backup),
     history: history === null ? [] : parseHistory(history),
     running: running === null ? null : parseRunning(running),
     queued,
@@ -267,7 +323,7 @@ export async function readProject(paths, name) {
 }
 
 /**
- * The name, when it is the server repo or a project in /etc/cbvps/sites (admin.md §2), checked before it is used in
+ * The name, when it is the server or a project in /etc/cbvps/sites (A12), checked before it is used in
  * any path or command; otherwise null.
  * @param {import('./Paths.js').Paths} paths
  * @param {string} name
@@ -279,37 +335,49 @@ export async function knownName(paths, name) {
 }
 
 /**
- * @typedef {{ hash: string, subject: string | null, note: string, at: string, source: 'history' | 'branch' }} RollbackChoice
+ * @typedef {object} RollbackChoice
+ * @property {string} hash
+ * @property {string | null} subject
+ * @property {string | null} date when it was committed, where that is known
+ * @property {HistoryEntry | null} entry the newest history entry that went to it, or that left it
+ * @property {boolean} left true when it is only known as what ran before `entry`
  */
 
 /**
- * What a project can roll back to (A17): the commits in its history, newest first, then the branch's last 20 commits,
- * each with its subject where one is known. Nothing else can be chosen.
+ * What a project can go back to (A17): the commits in its history, newest first, then the rest of the branch's last
+ * 20 commits. Nothing else can be chosen.
  * @param {ProjectStatus} project
  * @returns {RollbackChoice[]}
  */
 export function rollbackChoices(project) {
   if (project.isServer) return [];
-  /** @type {Map<string, string>} */
-  const subjects = new Map(project.commits.map((commit) => [commit.hash, commit.subject]));
-  if (project.snapshot?.commit && project.snapshot.subject !== null) {
-    subjects.set(project.snapshot.commit, project.snapshot.subject);
+  const known = new Map(project.commits.map((commit) => [commit.hash, { subject: /** @type {string | null} */ (commit.subject), date: /** @type {string | null} */ (commit.date) }]));
+  const { snapshot } = project;
+  if (snapshot?.commit && !known.has(snapshot.commit)) {
+    known.set(snapshot.commit, { subject: snapshot.subject, date: snapshot.commitDate });
   }
-  /** @type {RollbackChoice[]} */
-  const choices = [];
+  /** @type {Map<string, RollbackChoice>} */
+  const choices = new Map();
+  /** @param {string} hash @param {HistoryEntry | null} entry @param {boolean} left */
+  const add = (hash, entry, left) => {
+    if (!hash || (choices.has(hash) && !(choices.get(hash)?.left && !left && entry))) return;
+    const { subject = null, date = null } = known.get(hash) ?? {};
+    choices.set(hash, { hash, subject, date, entry, left });
+  };
   for (const entry of project.history) {
-    /** @type {Array<[string, string]>} */
-    const mentioned = [
-      [entry.to, `${entry.action} ${entry.result === 'ok' ? 'ok' : 'failed'}`],
-      [entry.from, `running before a ${entry.action}`],
-    ];
-    for (const [hash, what] of mentioned) {
-      if (!hash || choices.some((choice) => choice.hash === hash)) continue;
-      choices.push({ hash, subject: subjects.get(hash) ?? null, note: what, at: entry.start, source: 'history' });
-    }
+    add(entry.to, entry, false);
+    add(entry.from, entry, true);
   }
-  for (const commit of project.commits) {
-    choices.push({ hash: commit.hash, subject: commit.subject, note: 'committed', at: commit.date, source: 'branch' });
-  }
-  return choices;
+  for (const commit of project.commits) add(commit.hash, null, false);
+  return [...choices.values()];
+}
+
+/**
+ * Only the snapshot, for what every page says about the server.
+ * @param {import('./Paths.js').Paths} paths
+ * @param {string} name already checked
+ */
+export async function readSnapshot(paths, name) {
+  const text = await readText(`${paths.status(name)}/snapshot`);
+  return text === null ? null : parseSnapshot(text);
 }

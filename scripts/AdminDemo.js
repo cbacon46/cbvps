@@ -1,10 +1,14 @@
 // @ts-check
-// A made-up server for the admin page (admin.md A20): a throwaway root folder with the files the engine writes
-// (§3.1, §3.2) for the server repo and a project in every state, and stand-ins for systemctl, journalctl, the health
-// check and the host's numbers. `npm run preview:admin` serves it; test/Admin.test.js renders it.
+// A made-up server for the admin page (admin.md A20): a throwaway root folder with the files the engine and the
+// monitor write (formats.md) for cbvps and a project in every state, and stand-ins for systemctl, journalctl, the
+// health check and the host's numbers. `npm run preview:admin` serves it; test/Admin.test.js renders it.
 import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+
+const MINUTE = 60 * 1000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
 
 /**
  * A made-up 40-hex commit hash.
@@ -16,6 +20,10 @@ export function fakeHash(seed) {
 
 /** @param {number} ms */
 const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
+/** @param {number} ms */
+const seconds = (ms) => Math.floor(ms / 1000);
+/** The same numbers every time, so two screenshots can be compared. @param {string} seed */
+const noise = (seed) => parseInt(fakeHash(seed).slice(0, 8), 16) / 2 ** 32;
 
 /**
  * Writes one file under the root, making its folders.
@@ -29,17 +37,22 @@ export function writeRootFile(root, path, text) {
   writeFileSync(file, text);
 }
 
+/** The name of a run's log (formats.md §2). @param {string} start @param {number} [number] */
+export const logName = (start, number = 1) => `${start.replaceAll(/[-:]/g, '')}-${number}.log`;
+
 /**
  * @typedef {object} StatusFiles
  * @property {Record<string, string | number>} [snapshot]
  * @property {Array<[string, string, string]>} [commits] hash, date, subject
  * @property {string[]} [units]
- * @property {Array<Array<string | number>>} [history] oldest first, the eight fields of §3.2
+ * @property {Array<[string, string]>} [settings] name and set, empty or missing
+ * @property {[string, string, string]} [backup] time, ok or failed, detail
+ * @property {Array<Array<string | number>>} [history] oldest first, the ten fields of formats.md §1
  * @property {[string, string, string]} [running] action, trigger, start
  */
 
 /**
- * Writes a status folder as the engine does (§3.1, §3.2).
+ * Writes a status folder as the engine does (formats.md §1).
  * @param {string} root
  * @param {string} name
  * @param {StatusFiles} files
@@ -47,79 +60,187 @@ export function writeRootFile(root, path, text) {
 export function writeStatus(root, name, files) {
   const folder = `/var/lib/cbvps/status/${name}`;
   mkdirSync(join(root, folder), { recursive: true });
+  /** @param {string} file @param {Array<Array<string | number>> | undefined} lines */
+  const table = (file, lines) => {
+    if (lines) writeRootFile(root, `${folder}/${file}`, lines.map((line) => `${line.join('\t')}\n`).join(''));
+  };
   if (files.snapshot) {
-    const text = Object.entries(files.snapshot).map(([key, value]) => `${key}=${value}\n`).join('');
-    writeRootFile(root, `${folder}/snapshot`, text);
+    writeRootFile(root, `${folder}/snapshot`, Object.entries(files.snapshot).map(([key, value]) => `${key}=${value}\n`).join(''));
   }
-  if (files.commits) writeRootFile(root, `${folder}/commits`, files.commits.map((line) => `${line.join('\t')}\n`).join(''));
-  if (files.units) writeRootFile(root, `${folder}/units`, files.units.map((unit) => `${unit}\n`).join(''));
-  if (files.history) writeRootFile(root, `${folder}/history`, files.history.map((line) => `${line.join('\t')}\n`).join(''));
-  if (files.running) writeRootFile(root, `${folder}/running`, `${files.running.join('\t')}\n`);
+  table('commits', files.commits);
+  table('units', files.units?.map((unit) => [unit]));
+  table('settings', files.settings);
+  table('backup', files.backup && [files.backup]);
+  table('history', files.history);
+  table('running', files.running && [files.running]);
 }
+
+/**
+ * What the monitor writes for a project (formats.md §4), made up around a clock.
+ * @param {object} project
+ * @param {string} project.name
+ * @param {number} project.now
+ * @param {string} [project.site]
+ * @param {boolean} [project.down]
+ * @param {number} [project.watched] days since the monitor first saw it
+ * @param {number} [project.usual] ms
+ * @param {number} [project.certificateDays]
+ */
+export function measured({ name, now, site = `${name}.example.org`, down = false, watched = 90, usual = 12, certificateDays = 62 }) {
+  const downSince = now - 23 * MINUTE;
+  const outages = [
+    { start: seconds(now - 41 * DAY), end: seconds(now - 41 * DAY + 4 * MINUTE), detail: 'HTTP 502' },
+    { start: seconds(now - 12 * DAY), end: seconds(now - 12 * DAY + 38 * MINUTE), detail: 'no answer in 5 s' },
+  ].filter((outage) => outage.start * 1000 > now - watched * DAY);
+  if (down) outages.push({ start: seconds(downSince), end: /** @type {any} */ (null), detail: 'ECONNREFUSED' });
+  const days = Array.from({ length: watched }, (_, index) => {
+    const at = now - (watched - 1 - index) * DAY;
+    const day = iso(at).slice(0, 10);
+    const checks = index === watched - 1 ? Math.max(30, Math.floor((now % DAY) / MINUTE)) : 1440;
+    const missed = outages.filter((outage) => iso(outage.start * 1000).slice(0, 10) === day)
+      .reduce((sum, outage) => sum + Math.round(((outage.end ?? seconds(now)) - outage.start) / 60), 0);
+    return { day, checks, ok: Math.max(0, checks - missed), ms: usual };
+  });
+  const recent = Array.from({ length: 120 }, (_, index) => {
+    const at = now - (119 - index) * MINUTE;
+    const slow = noise(`${name}-slow-${index}`) > 0.95 ? 4 : 1;
+    return [seconds(at), down && at >= downSince ? -1 : Math.round(usual * (0.8 + noise(`${name}-${index}`) * 0.6) * slow)];
+  });
+  return {
+    checked: seconds(now - 20000), up: !down, since: seconds(down ? downSince : now - 12 * DAY + 38 * MINUTE),
+    detail: down ? 'ECONNREFUSED' : '200', ms: down ? null : usual,
+    service: {
+      active: down ? 'failed' : 'active', sub: down ? 'failed' : 'running', since: seconds(down ? downSince : now - DAY),
+      restarts: down ? 5 : 0, memory: down ? 0 : Math.round((60 + noise(name) * 90) * 1024 ** 2), cpu: down ? 0 : 0.004 + noise(`${name}cpu`) * 0.03,
+    },
+    certificate: { host: site, expires: seconds(now + certificateDays * DAY + HOUR), error: '' },
+    recent, days, outages,
+  };
+}
+
+/** @param {string} root @param {string} name a project, or `server` @param {object} data */
+export function writeMeasured(root, name, data) {
+  writeRootFile(root, `/var/lib/cbvps-monitor/${name}.json`, JSON.stringify(data));
+}
+
+/** The end of a log whose tests failed, as a hook prints it. */
+const FAILED_LOG = `==> check
+==> checkout: a new release
+==> install
+added 0 packages in 0.4s
+==> test
+$ node --test
+✔ lists the notes, newest first (12.1ms)
+✔ a note keeps its line breaks (3.4ms)
+✔ an empty note is refused (1.9ms)
+✖ search finds a word inside <mark> tags (18.6ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+  2 !== 3
+
+      at TestContext.<anonymous> (file:///srv/notes/releases/test/Search.test.js:41:10)
+      at async Test.run (node:internal/test_runner/test:1054:7) {
+    code: 'ERR_ASSERTION',
+    actual: 2,
+    expected: 3
+  }
+ℹ tests 38
+ℹ pass 37
+ℹ fail 1
+The test hook failed (exit 1): the release from before is untouched.
+`;
+const HEALTH_LOG = `==> restart
+==> health: http://127.0.0.1:3008/healthz
+try 1: ECONNREFUSED
+try 20: HTTP 500
+No 200 in 10 seconds. Going back to the release from before.
+==> restart
+==> health
+Healthy again.
+`;
+const GOOD_LOG = `==> check
+==> checkout: a new release
+==> install
+==> test
+ℹ pass 38
+==> files
+==> restart
+==> health
+Healthy.
+`;
+
+const SUBJECTS = [
+  'Add the character sheet export',
+  'Fix the spell slot <table> on small screens',
+  'Update dependencies',
+  'Show the level-up summary',
+  'Tidy the save dialog & its "Cancel" button',
+  'Speed up the first load',
+  'Add a health check',
+  'Start the project',
+];
 
 /**
  * A project's status files, made up around a clock.
  * @param {object} project
+ * @param {string} project.root
  * @param {string} project.name
+ * @param {string} project.state
  * @param {number} project.now
  * @param {number} project.port
+ * @param {string} project.domain
  * @param {string} [project.branch]
- * @param {number} [project.deployed] how many of its commits are deployed (the rest are waiting)
- * @param {'hold' | 'failed'} [project.marker]
  * @returns {StatusFiles}
  */
-function projectFiles({ name, now, port, branch = 'master', deployed = 6, marker }) {
-  const subjects = [
-    'Add the character sheet export',
-    'Fix the spell slot <table> on small screens',
-    'Update dependencies',
-    'Show the level-up summary',
-    'Tidy the save dialog & its "Cancel" button',
-    'Speed up the first load',
-    'Add a health check',
-    'Start the project',
-  ];
-  const commits = subjects.map((subject, index) => {
-    const hash = fakeHash(`${name}-${index}`);
-    return /** @type {[string, string, string]} */ ([hash, iso(now - (index + 1) * 86400000), subject]);
-  });
-  const waiting = commits.length - deployed;
-  const current = commits[waiting];
-  const previous = commits[waiting + 1] ?? current;
-  const older = commits[waiting + 2] ?? previous;
+function projectFiles({ root, name, state, now, port, domain, branch = 'main' }) {
+  const commits = SUBJECTS.map((subject, index) =>
+    /** @type {[string, string, string]} */ ([fakeHash(`${name}-${index}`), iso(now - index * 1.4 * DAY - 2 * HOUR), subject]));
+  const waiting = { waiting: 2, hold: 2, manual: 1, failed: 1, rolledBack: 1, running: 1 }[state] ?? 0;
+  const [current, previous, older] = commits.slice(waiting).map(([hash]) => hash);
   /** @type {Array<Array<string | number>>} */
-  const history = [
-    [iso(now - 5 * 86400000), 'timer', 'deploy', older[0], previous[0], 'ok', '', 41],
-    [iso(now - 3 * 86400000), 'hand', 'deploy', previous[0], previous[0], 'ok', '', 38],
-    [iso(now - 2 * 86400000), 'admin', 'restart', previous[0], previous[0], 'ok', '', 3],
-    [iso(now - 86400000), 'timer', 'deploy', previous[0], current[0], 'ok', '', 44],
-  ];
-  let hold = '';
-  let failed = '';
-  if (marker === 'hold') {
-    hold = current[0];
-    history.push([iso(now - 3600000), 'admin', 'rollback', commits[0][0], current[0], 'ok', '', 52]);
-  }
-  if (marker === 'failed') {
-    failed = commits[0][0];
-    history.push([iso(now - 1800000), 'timer', 'deploy', current[0], commits[0][0], 'failed', 'test', 27]);
-  }
+  const history = [];
+  /** @param {number} at @param {Array<string | number>} fields trigger to note @param {string} [log] */
+  const ran = (at, fields, log = GOOD_LOG) => {
+    const start = iso(at);
+    history.push([start, ...fields, logName(start)]);
+    writeRootFile(root, `/var/log/cbvps/${name}/${logName(start)}`, log);
+  };
+  // From before the logs were kept: eight fields.
+  history.push([iso(now - 30 * DAY), 'timer', 'deploy', older ?? '', previous ?? current, 'ok', '', 41]);
+  ran(now - 9 * DAY, ['admin', 'restart', previous, previous, 'ok', '', 3, '']);
+  ran(now - 1.2 * DAY, ['timer', 'deploy', previous, current, 'ok', '', 44, '']);
+  if (state === 'hold') ran(now - 3 * HOUR, ['admin', 'rollback', commits[0][0], current, 'ok', '', 52, '']);
+  if (state === 'failed') ran(now - 0.5 * HOUR, ['timer', 'deploy', current, commits[0][0], 'failed', 'test', 27, ''], FAILED_LOG);
+  if (state === 'rolledBack') ran(now - 2 * HOUR, ['timer', 'deploy', current, commits[0][0], 'failed', 'health', 63, 'rolled-back'], HEALTH_LOG);
+  if (state === 'parked') ran(now - 6 * DAY, ['hand', 'park', current, current, 'ok', '', 1, '']);
+  const isStatic = state === 'static';
   return {
     snapshot: {
       NAME: name,
-      COMMIT: current[0],
-      COMMIT_DATE: current[1].replace('Z', '+00:00'),
-      SUBJECT: current[2],
+      TITLE: { dndsheets: 'D&D Sheets', shop: 'Shop', ledger: 'Household ledger' }[name] ?? name,
+      COMMIT: current,
+      COMMIT_DATE: iso(now - waiting * 1.4 * DAY - 2 * HOUR).replace('Z', '+00:00'),
+      SUBJECT: commits[waiting][2],
+      RELEASE: `${current}-${seconds(now - 1.2 * DAY)}`,
       BRANCH: branch,
-      PORT: port,
-      HEALTH_PATH: '/healthz',
       WAITING: waiting,
-      HOLD: hold,
-      FAILED: failed,
+      PORT: isStatic ? '' : port,
+      HEALTH_PATH: isStatic ? '' : '/healthz',
+      STATIC: isStatic ? 1 : '',
+      SITE: name === 'shop' ? 'shop.example.org' : `${name}.${domain}`,
+      PRIVATE: name === 'ledger' ? 1 : '',
+      REPO_URL: `https://github.com/example/${name}`,
+      AUTO_UPDATE: state === 'manual' || state === 'waiting' ? 'off' : 'on',
+      HOLD: state === 'hold' ? current : '',
+      FAILED: state === 'failed' || state === 'rolledBack' ? commits[0][0] : '',
+      PARKED: state === 'parked' ? iso(now - 6 * DAY) : '',
+      NEEDS: '',
+      DISK_KB: Math.round((20 + noise(`${name}disk`) * 400) * 1024),
       UPDATED: iso(now - 40000),
     },
     commits,
-    units: [`${name}.service`, `${name}-backup.service`, `${name}-backup.timer`],
+    units: isStatic ? [] : [`${name}.service`, `${name}-cleanup.service`, `${name}-cleanup.timer`],
+    settings: isStatic ? [] : [['SESSION_SECRET', 'set'], ['SMTP_URL', name === 'photos' ? 'missing' : 'set'], ['SMTP_FROM', 'empty']],
     history,
   };
 }
@@ -136,88 +257,95 @@ function projectFiles({ name, now, port, branch = 'master', deployed = 6, marker
  * Builds the made-up server in an empty folder.
  * @param {string} root
  * @param {number} now ms
+ * @param {{ production?: boolean, calm?: boolean }} [options] calm: nothing wrong and nothing running
  * @returns {Demo}
  */
-export function buildDemo(root, now) {
-  // In every state the preview shows (admin.md §5): up, down, on hold, failed, never deployed, queued, running.
+export function buildDemo(root, now, { production = false, calm = false } = {}) {
+  const domain = production ? 'example.org' : 'staging.example.org';
+  // In every state the page has a face for.
   const projects = [
-    { name: 'dndsheets', port: 3001, state: 'up' },
-    { name: 'finnequipment', port: 3002, state: 'hold', branch: 'vps' },
+    { name: 'dndsheets', port: 3001, state: 'waiting' },
+    { name: 'shop', port: 3002, state: 'up' },
+    { name: 'recipes', port: 3009, state: 'hold', branch: 'vps' },
     { name: 'ledger', port: 3003, state: 'down' },
     { name: 'notes', port: 3004, state: 'failed' },
+    { name: 'tracker', port: 3008, state: 'rolledBack' },
     { name: 'photos', port: 3005, state: 'queued' },
     { name: 'blog', port: 3006, state: 'running' },
+    { name: 'docs', port: 0, state: 'static' },
+    { name: 'oldsite', port: 3010, state: 'parked' },
+    { name: 'wiki', port: 3011, state: 'needs' },
     { name: 'newsite', port: 3007, state: 'never' },
-  ];
+  ].filter(({ state }) => !calm || ['waiting', 'up', 'hold', 'static', 'parked'].includes(state));
   writeRootFile(root, '/etc/cbvps/sites', `# One project per line\n${projects.map((p) => p.name).join('\n')}\n`);
   mkdirSync(join(root, '/var/spool/cbvps-admin'), { recursive: true });
-  /** @type {Record<string, string>} unit: ActiveState */
-  const services = {};
-  /** @type {Record<number, import('../admin/System.js').Health>} */
-  const healthByPort = {};
 
-  for (const project of projects) {
-    services[`${project.name}.service`] = project.state === 'down' ? 'failed' : 'active';
-    healthByPort[project.port] = project.state === 'down'
-      ? { ok: false, detail: 'ECONNREFUSED' }
-      : { ok: true, detail: '200' };
-    if (project.state === 'never') continue;
-    const files = projectFiles({
-      name: project.name,
-      now,
-      port: project.port,
-      branch: project.branch,
-      deployed: project.state === 'up' ? 8 : 6,
-      marker: project.state === 'hold' ? 'hold' : project.state === 'failed' ? 'failed' : undefined,
-    });
-    if (project.state === 'running') files.running = ['deploy', 'timer', iso(now - 12000)];
-    writeStatus(root, project.name, files);
-    if (project.state === 'queued') writeRootFile(root, `/var/spool/cbvps-admin/${project.name}`, 'restart\n');
+  for (const { name, port, state, branch } of projects) {
+    if (state === 'never') continue;
+    if (state === 'needs') {
+      writeStatus(root, name, {
+        snapshot: { NAME: name, BRANCH: 'main', WAITING: '', AUTO_UPDATE: 'on', NEEDS: 'deploy/app.conf is missing', REPO_URL: '', UPDATED: iso(now - 40000) },
+      });
+      continue;
+    }
+    const files = projectFiles({ root, name, state, now, port, domain, branch });
+    if (state === 'running') {
+      const start = iso(now - 12000);
+      files.running = ['deploy', 'timer', start];
+      writeRootFile(root, `/var/log/cbvps/${name}/${logName(start)}`, '==> check\n==> checkout: a new release\n==> install\n==> test\n$ node --test\n✔ renders a post (8.2ms)\n');
+    }
+    writeStatus(root, name, files);
+    if (state === 'queued') writeRootFile(root, `/var/spool/cbvps-admin/${name}`, 'restart\n');
+    if (state === 'static' || state === 'parked') continue;
+    writeMeasured(root, name, measured({
+      name, now, site: String(files.snapshot?.SITE), down: state === 'down', watched: name === 'photos' ? 9 : 90,
+      usual: { shop: 84, notes: 31 }[name] ?? 12, certificateDays: name === 'recipes' && !calm ? 9 : 62,
+    }));
   }
 
-  // The server repo (A13): its own commit, history and the deploy's units.
-  const server = [0, 1, 2, 3].map((index) => fakeHash(`cbvps-${index}`));
+  // cbvps itself: its own page, with a newer version waiting and the server's numbers.
+  const own = [0, 1, 2, 3].map((index) => fakeHash(`cbvps-${index}`));
+  /** @type {Array<Array<string | number>>} */
+  const history = [[iso(now - 40 * DAY), 'timer', 'deploy', own[3], own[2], 'ok', '', 64]];
+  for (const [at, from, to] of /** @type {Array<[number, string, string]>} */ ([[20 * DAY, own[2], own[1]], [6 * DAY, own[1], own[0]]])) {
+    const start = iso(now - at);
+    history.push([start, 'admin', 'deploy', from, to, 'ok', '', 21, '', logName(start)]);
+    writeRootFile(root, `/var/log/cbvps/cbvps/${logName(start)}`, 'Installing v2.0.1\nThe new engine checked itself.\n');
+  }
   writeStatus(root, 'cbvps', {
     snapshot: {
-      NAME: 'cbvps',
-      COMMIT: server[0],
-      COMMIT_DATE: iso(now - 7200000).replace('Z', '+00:00'),
-      SUBJECT: 'Add the admin page',
-      BRANCH: 'master',
-      WAITING: 0,
-      FAILED: '',
-      UPDATED: iso(now - 40000),
+      NAME: 'cbvps', COMMIT: own[0], COMMIT_DATE: iso(now - 6 * DAY).replace('Z', '+00:00'), SUBJECT: 'Release v2.0.1',
+      BRANCH: 'master', WAITING: 0, AUTO_UPDATE: production ? 'off' : 'on', HOLD: '', FAILED: '', REPO_URL: 'https://github.com/example/cbvps',
+      SITE: production ? '' : domain, UPDATED: iso(now - 40000), VERSION: 'v2.0.1', LATEST: calm ? '' : 'v2.1.0', CHANNEL: 'stable',
+      ENVIRONMENT: production ? 'production' : 'staging', DOMAIN: domain, ADMIN_ACCESS: 'web', BACKUPS: 1, ALERTS: 1, SETUP_NEEDED: '',
     },
-    commits: server.map((hash, index) => [hash, iso(now - (index + 1) * 7200000), `Server change ${4 - index}`]),
-    units: ['cbvps-deploy.service', 'cbvps-deploy.timer', 'cbvps-admin.service', 'cbvps-admin-run.path', 'cbvps-admin-run.service'],
-    history: [
-      [iso(now - 30000000), 'timer', 'deploy', server[3], server[2], 'ok', '', 64],
-      [iso(now - 20000000), 'timer', 'deploy', server[2], server[1], 'failed', 'test', 58],
-      [iso(now - 7000000), 'hand', 'deploy', server[2], server[0], 'ok', '', 71],
-    ],
+    commits: own.map((hash, index) => [hash, iso(now - (index + 1) * 6 * DAY), `Release v2.0.${1 - index}`]),
+    units: ['cbvps-deploy.service', 'cbvps-monitor.service', 'cbvps-backup.service', 'cbvps-admin-run.service', 'cbvps-admin.service', 'cbvps-admin-web.service'],
+    backup: calm ? [iso(now - 9 * HOUR), 'ok', '7 projects, 41 MB new'] : [iso(now - 9 * HOUR), 'failed', 'notes: the backup hook failed'],
+    history,
   });
-  services['cbvps-deploy.timer'] = 'active';
+  writeMeasured(root, 'server', {
+    checked: seconds(now - 20000), disk: { total: 40 * 1024 ** 3, free: (calm ? 27.5 : 5.6) * 1024 ** 3 },
+    memory: { total: 4 * 1024 ** 3, free: 2.6 * 1024 ** 3 }, securityUpdates: calm ? 0 : 3, rebootNeeded: !calm,
+  });
 
+  const downPorts = projects.filter(({ state }) => state === 'down').map(({ port }) => port);
+  const downUnits = projects.filter(({ state }) => state === 'down').map(({ name }) => `${name}.service`);
   /** @type {import('../admin/System.js').Runner} */
   const run = async (command, args) => {
     if (command === 'systemctl' && args[0] === 'show') {
-      const unit = args[1];
-      if (unit === 'cbvps-deploy.timer' && args.includes('--property=LastTriggerUSec')) {
-        return { ok: true, stdout: `LastTriggerUSec=@${Math.floor((now - 20000) / 1000)}\n`, error: '' };
-      }
-      const active = services[unit];
-      const stdout = active
-        ? `LoadState=loaded\nActiveState=${active}\nSubState=${active === 'active' ? 'running' : 'failed'}\nStateChangeTimestamp=@${Math.floor((now - 86400000) / 1000)}\n`
-        : 'LoadState=not-found\nActiveState=inactive\nSubState=dead\nStateChangeTimestamp=\n';
-      return { ok: true, stdout, error: '' };
+      const active = downUnits.includes(args[1]) ? 'failed' : 'active';
+      return { ok: true, stdout: `ActiveState=${active}\nSubState=${active === 'active' ? 'running' : 'failed'}\nStateChangeTimestamp=@${seconds(now - DAY)}\nNRestarts=0\nMemoryCurrent=83886080\n`, error: '' };
     }
     if (command === 'journalctl') {
-      const unitIndex = args.indexOf('-u');
-      const unit = args[unitIndex + 1];
+      const unit = args[args.indexOf('-u') + 1];
       const count = Number(args[args.indexOf('-n') + 1]) || 12;
+      if (args.includes('cat')) {
+        return { ok: true, stdout: 'Listening on 127.0.0.1:3003\nError: SQLITE_CORRUPT: database disk image is malformed\n    at Database.prepare (file:///srv/ledger/current/server/Store.js:18:22)\n    at main (file:///srv/ledger/current/server/Server.js:9:3)\nledger.service: Main process exited, code=exited, status=1/FAILURE\nledger.service: Start request repeated too quickly.\nFailed to start ledger.service.\n', error: '' };
+      }
       const lines = [];
       for (let index = Math.min(count, 40); index > 0; index -= 1) {
-        const at = iso(now - index * 60000).replace('Z', '+0000');
+        const at = iso(now - index * MINUTE).replace('Z', '+0000');
         lines.push(`${at} vps ${unit}[1234]: ${index % 7 === 0 ? 'GET /healthz <b>200</b> & "fine"' : `line ${index} of the made-up log`}`);
       }
       return { ok: true, stdout: `${lines.join('\n')}\n`, error: '' };
@@ -227,15 +355,13 @@ export function buildDemo(root, now) {
 
   return {
     run,
-    health: async (port) => healthByPort[port] ?? { ok: false, detail: 'ECONNREFUSED' },
+    health: async (port) => (downPorts.includes(port) ? { ok: false, detail: 'ECONNREFUSED' } : { ok: true, detail: '200' }),
     host: async () => ({
       disk: { total: 40 * 1024 ** 3, free: 27.5 * 1024 ** 3 },
       memory: { total: 4 * 1024 ** 3, free: 2.6 * 1024 ** 3 },
       load: [0.12, 0.08, 0.05],
       uptime: 12 * 86400 + 5 * 3600,
-      rebootPending: true,
-      timerLastRun: now - 20000,
-      timerText: '',
+      rebootPending: false,
     }),
     projects: projects.map((project) => project.name),
   };

@@ -1,7 +1,8 @@
 # The admin page (docs/admin.md A2–A4): a Node server on a Unix socket only the cbvps-admin group can open, reached
-# through an SSH tunnel (admin.md §4). It runs in place from the server repo's clone as the unprivileged cbvps-admin
-# account, which cbvps-setup makes; it acts only by writing request files to /var/spool/cbvps-admin (A5). The server
-# repo's deploy installs this in /etc/systemd/system and, once the account exists, turns it on (A21).
+# through an SSH tunnel (admin.md §4). It runs in place as the unprivileged cbvps-admin account, which cbvps-setup
+# makes; it acts only by writing request files to /var/spool/cbvps-admin (A5). cbvps's own deploy installs this in
+# /etc/systemd/system and, once the account exists, turns it on (A21). cbvps-admin-web.service is the same page on the
+# web.
 # Output: journalctl -u cbvps-admin
 [Unit]
 Description=The admin page, on /run/cbvps-admin/admin.sock
@@ -15,12 +16,16 @@ ExecStart=/usr/bin/node /srv/cbvps/admin/Server.js --socket /run/cbvps-admin/adm
 # /run/cbvps-admin, owned by cbvps-admin and open to its group, which is how ADMIN_USER's tunnel reaches the socket.
 RuntimeDirectory=cbvps-admin
 RuntimeDirectoryMode=0750
+# /var/lib/cbvps-admin: the passkeys, shared with cbvps-admin-web.service (admin.md §3.4).
+StateDirectory=cbvps-admin
+StateDirectoryMode=0700
 UMask=0007
 Restart=on-failure
 RestartSec=5s
 
 # No privilege (A4). It needs only: the system D-Bus (systemctl show), the journal, HTTP to 127.0.0.1 (the health
-# check), /proc, and reading /srv/cbvps, /etc/cbvps/sites, /var/lib/cbvps/status and /run/reboot-required.
+# check), /proc, and reading /srv/cbvps, /etc/cbvps/sites, /var/lib/cbvps/status, /var/lib/cbvps-monitor,
+# /var/log/cbvps and /run/reboot-required.
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 ProtectSystem=strict

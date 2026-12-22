@@ -1,5 +1,5 @@
 // @ts-check
-// HTML that escapes by default (admin.md A15): every value put into a page through `html` is escaped, unless it is
+// HTML that escapes by default (admin.md A14): every value put into a page through `html` is escaped, unless it is
 // itself HTML made by `html`. Commit subjects, log lines and anything else read from a file or a repo can only reach a
 // page as text.
 
@@ -18,11 +18,18 @@ export class SafeHtml {
 /** @typedef {SafeHtml | string | number | boolean | null | undefined | Array<SafeHtml | string | number | boolean | null | undefined>} HtmlValue */
 
 /**
+ * Characters with no place in a page: control characters other than tab and newline, and the ones that reorder the
+ * text around them, with which a commit subject could make a confirm page read as something else.
+ */
+const HIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+
+/**
  * Escapes text for an HTML element or a double-quoted attribute.
  * @param {string} text
  */
 export function escapeHtml(text) {
   return text
+    .replace(HIDDEN, '')
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
