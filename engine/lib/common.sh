@@ -24,6 +24,7 @@ LANDING=$ROOT/var/lib/cbvps/landing
 LOG_ROOT=$ROOT/var/log/cbvps
 CACHE_ROOT=$ROOT/var/cache/cbvps
 LOCK_FILE=$ROOT/run/cbvps-deploy.lock
+PORT_RULES=$CONFIG_DIR/ports.nft
 CADDYFILE=$ROOT/etc/caddy/Caddyfile
 SPOOL=$ROOT/var/spool/cbvps-admin
 NAME_PATTERN='^[a-z][a-z0-9-]*$'
@@ -176,7 +177,7 @@ read_project_conf() {
   for key in REPO BRANCH PORT HOSTS PRIVATE_USER PRIVATE_HASH; do printf -v "$key" '%s' "$(conf_value "$text" "$key")"; done
   if [[ ! $REPO =~ $REPO_PATTERN ]]; then refuse "${PROJECT_CONF#"$ROOT"} needs REPO, a git address."; fi
   if [[ ! $BRANCH =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]]; then refuse "${PROJECT_CONF#"$ROOT"} needs BRANCH."; fi
-  # Up to 32767, since the kernel hands out the ports above that, and a project may listen on those (listen_limits).
+  # Up to 32767: the kernel hands out the ports above that, so one may be taken when the project starts.
   if [[ ! $PORT =~ ^[1-9][0-9]{3,4}$ ]] || ((PORT < 1024 || PORT > 32767)); then refuse "${PROJECT_CONF#"$ROOT"} needs PORT, from 1024 to 32767."; fi
   local other
   for other in $(grep -lx -- "PORT=$PORT" "$PROJECTS_DIR"/*.conf 2>/dev/null || true); do
@@ -404,7 +405,7 @@ unit_wanted() {
   case $1 in
     cbvps-admin-web.*) [[ $ADMIN_ACCESS == web ]] && setup_done ;;
     cbvps-admin*) getent passwd "$ADMIN_ACCOUNT" >/dev/null 2>&1 ;;
-    cbvps-monitor.*) setup_done ;;
+    cbvps-monitor.* | cbvps-ports.*) setup_done ;;
     cbvps-backup.*) [[ -n $BACKUP_TARGET ]] && setup_done ;;
     *) return 0 ;;
   esac

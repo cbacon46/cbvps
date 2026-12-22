@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The deploy engine (host.md H12–H39), installed as /usr/local/lib/cbvps/deploy.sh with lib/ next to it. The `deploy`
+# The deploy engine (host.md H12–H40), installed as /usr/local/lib/cbvps/deploy.sh with lib/ next to it. The `deploy`
 # and `cbvps` commands run it with sudo; cbvps-deploy.timer runs it with --auto every minute, and
 # cbvps-admin-run.service with --requests when the admin page asks for something.
 # Git and the hooks run as each project's account; only installing files, systemctl and reloading Caddy run as root.

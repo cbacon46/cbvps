@@ -134,17 +134,12 @@ ProtectClock=yes
 ProtectHostname=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 RestrictNamespaces=yes
-$(listen_limits)
 RestrictRealtime=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
 SystemCallArchitectures=native
 UNIT
 }
-
-# Of the ports projects have, it can listen on its own only: another project's would get it that project's visitors, while
-# that one restarts or is parked. Ports above 32767 are the kernel's to hand out, for tests and the like.
-listen_limits() { printf '%s\n' "SocketBindAllow=tcp:$PORT" 'SocketBindDeny=tcp:1-32767'; }
 
 render_project_site() {
   local first=${HOSTS%% *} others=
@@ -181,6 +176,21 @@ render_server() {
   render_caddyfile >"$out/etc/caddy/Caddyfile"
   if [[ $LANDING_PAGE == yes ]]; then render_landing_site >"$out/etc/caddy/sites/cbvps.caddy"; fi
   if [[ $ADMIN_ACCESS == web ]] && setup_done; then render_admin_site >"$out/etc/caddy/sites/cbvps-admin.caddy"; fi
+}
+
+# The firewall's rules for the projects' ports (H40): an answer from a project's port that another account sends is
+# dropped, so a project that listens on another's, while that one restarts or is parked, gets none of its visitors.
+# (systemd's SocketBindDeny= would do it, but Ubuntu 24.04 builds systemd without what that needs.)
+render_ports() {
+  local name port uid
+  printf '%s\n' '# Written by cbvps (docs/host.md H40). Changes made here are lost.' 'table inet cbvps' 'delete table inet cbvps' \
+    'table inet cbvps {' '	chain answers {' '		type filter hook output priority filter; policy accept;'
+  for name in $(site_names 2>/dev/null); do
+    port=$(conf_value "$(cat "$PROJECTS_DIR/$name.conf" 2>/dev/null || true)" PORT)
+    uid=$(getent passwd "$name" 2>/dev/null | cut -d: -f3 || true)
+    if [[ $port =~ ^[1-9][0-9]{3,4}$ && $uid =~ ^[0-9]+$ ]]; then echo "		tcp sport $port meta skuid != $uid drop"; fi
+  done
+  printf '%s\n' '	}' '}'
 }
 
 render_caddyfile() {

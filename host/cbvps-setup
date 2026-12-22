@@ -295,7 +295,7 @@ admin_user() {
 
 packages() {
   # openssl and the rest of Ubuntu's own are there; these may not be on a minimal image.
-  apt_install ca-certificates curl gnupg git iproute2 openssh-server sudo ufw fail2ban unattended-upgrades restic
+  apt_install ca-certificates curl gnupg git iproute2 nftables openssh-server sudo ufw fail2ban unattended-upgrades restic
 }
 
 # H3: key-only sign-in, no root sign-in. preflight made sure the admin account has a key.

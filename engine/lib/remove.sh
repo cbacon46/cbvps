@@ -30,7 +30,7 @@ may_remove() {
   if [[ $inside =~ ^/(srv/[^/]+|var/lib/cbvps/(state|status|restore)|var/cache/cbvps|var/log/cbvps|var/spool/cbvps-admin|etc/cbvps/projects)/.+$ ]]; then return 0; fi
   # A file the engine or an upgrade of it installs, or the note add-site keeps while it works.
   if [[ $inside =~ ^/(etc/systemd/system|etc/caddy/sites|etc/cron\.d|etc/systemd/journald\.conf\.d|usr/local/bin|usr/local/lib/cbvps)/.+$ ]]; then return 0; fi
-  if [[ $inside == /var/lib/cbvps/landing || $inside =~ ^/etc/[^/]+/add-site$ || $inside == /etc/cbvps/release-signers ]]; then return 0; fi
+  if [[ $inside == /var/lib/cbvps/landing || $inside =~ ^/etc/[^/]+/add-site$ || $inside == /etc/cbvps/release-signers || $inside == /etc/cbvps/ports.nft ]]; then return 0; fi
   # The folders of the project being removed (NAME), and of no other.
   [[ ${NAME:-} =~ ^[a-z][a-z0-9-]*$ && $NAME != cbvps ]] || return 1
   [[ $inside == "/srv/$NAME" || $inside == "/etc/$NAME" || $inside == "/var/lib/$NAME" ]]

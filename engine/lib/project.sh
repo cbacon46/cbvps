@@ -158,6 +158,9 @@ deploy_project() {
   if [[ -f $top/deploy/hooks/migrate ]]; then MIGRATED=1; fi
   run_hook migrate "$top" "$from" "$target" || refuse "The migrate hook failed. The data may be partly migrated; the last backup is from just before."
 
+  # The port is this project's from now on, whoever had it before.
+  update_ports
+
   # 7. files. From the pending file on, this run or the next one either finishes the switch or undoes it.
   STEP=files
   say "Installing the files"
@@ -576,21 +579,19 @@ with_env() {
 
 # Runs a command as the project's account with what the app gets (projects.md §2) and the deploy's values, for
 # HOOK_TIMEOUT at most. In a unit of its own, so systemd ends everything it started when it ends: nothing is left to
-# change the release once it is root's, or to hold up the engine. It gets the app's limit on ports, and not the clone:
-# what it wrote there, git would act on. It runs in the background and is waited for, since bash acts on a signal while
+# change the release once it is root's, or to hold up the engine. It can't see the clone: what it wrote there, git would
+# act on. It runs in the background and is waited for, since bash acts on a signal while
 # it waits but not while a command runs in front. The lock is closed to it (take_lock).
 #   $1 the folder, $2 DEPLOY_FROM, $3 DEPLOY_TO, then the command
 in_project() {
-  local folder=$1 from=$2 to=$3 status=0 started=$SECONDS line
+  local folder=$1 from=$2 to=$3 status=0 started=$SECONDS
   shift 3
-  local -a limits=()
-  while read -r line; do limits+=(-p "$line"); done < <(listen_limits)
   # One that a killed engine left would keep the name.
   systemctl stop "$HOOK_UNIT-$NAME.service" 2>/dev/null || true
   systemd-run --quiet --wait --pipe --collect --expand-environment=no --unit="$HOOK_UNIT-$NAME" \
     --description="A hook of $NAME's deploy" -p Type=exec -p User="$NAME" -p Group="$NAME" -p WorkingDirectory="$folder" \
     -p RuntimeMaxSec="$HOOK_TIMEOUT" -p TimeoutStopSec=10 -p NoNewPrivileges=yes -p PrivateTmp=yes -p PrivateDevices=yes \
-    -p ProtectHome=yes -p ProtectProc=invisible -p InaccessiblePaths="$REPO_DIR" "${limits[@]}" -- \
+    -p ProtectHome=yes -p ProtectProc=invisible -p InaccessiblePaths="$REPO_DIR" -- \
     env HOME="$CACHE" PORT="$PORT" HOST=127.0.0.1 DATA_DIR="$DATA" \
     DEPLOY_FROM="$from" DEPLOY_TO="$to" KEEP_BACKUPS="$KEEP_BACKUPS" \
     bash -c "$(declare -f with_env); with_env \"\$@\"" with-env "$ENV_FILE" "$@" </dev/null 9>&- &
@@ -750,6 +751,7 @@ remove_project() {
   printf '%s' "$kept${kept:+$'\n'}" >"$SITES.cbvps-new"
   mv -f "$SITES.cbvps-new" "$SITES"
   remove_path "$STATE"
+  update_ports
   update_landing || warn "Writing the landing page failed."
   say "Removed. Left to do by hand (host.md §4): delete its deploy key on GitHub, its DNS record unless a wildcard covers"
   echo "it, and ${final#"$ROOT"} once nothing more is needed from it."
