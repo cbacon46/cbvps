@@ -62,8 +62,8 @@ function filesUnder(dir) {
  * @param {NewProject} options
  */
 export function newProject({ name, folder, isStatic = false, port, branch = 'master', repo = REPO }) {
-  if (!NAME_PATTERN.test(name) || name === 'cbvps') {
-    throw new Error(`"${name}" can't be a project name: lowercase letters, digits and dashes, starting with a letter, and not cbvps.`);
+  if (!NAME_PATTERN.test(name) || name === 'cbvps' || name.startsWith('cbvps-')) {
+    throw new Error(`"${name}" can't be a project name: lowercase letters, digits and dashes, starting with a letter, and not cbvps or cbvps-<anything>.`);
   }
   if (!existsSync(folder) || !statSync(folder).isDirectory()) throw new Error(`${folder} isn't a folder.`);
   if (existsSync(join(folder, 'deploy'))) throw new Error(`${join(folder, 'deploy')} already exists; nothing was written.`);

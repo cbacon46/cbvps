@@ -124,6 +124,11 @@ export class FakeServer {
     writeFileSync(join(this.state, 'lock-busy'), '');
   }
 
+  /** Uses this computer's own flock and sleep in place of the stand-ins, to test what really holds the lock. */
+  realLock() {
+    for (const name of ['flock', 'sleep']) rmSync(join(this.bin, name), { force: true });
+  }
+
   /** Makes an account exist, as far as getent can tell. @param {string} name */
   addAccount(name) {
     writeFileSync(join(this.state, `account-${name}`), '');

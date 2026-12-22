@@ -192,8 +192,8 @@ settings() {
 
 check_arguments() {
   local name=$1 port=$2 url=$3 branch=$4
-  if [[ ! $name =~ ^[a-z][a-z0-9-]*$ || $name == cbvps ]]; then
-    refuse "\"$name\" can't be a project name: lowercase letters, digits and dashes, starting with a letter, and not cbvps."
+  if [[ ! $name =~ ^[a-z][a-z0-9-]*$ || $name == cbvps || $name == cbvps-* ]]; then
+    refuse "\"$name\" can't be a project name: lowercase letters, digits and dashes, starting with a letter, and not cbvps or cbvps-<anything>."
   fi
   if [[ $port != static ]] && { [[ ! $port =~ ^[0-9]+$ ]] || ((port < 1024 || port > 65535)); }; then
     refuse "\"$port\" can't be a port: a number from 1024 to 65535, or the word static."
@@ -238,6 +238,10 @@ check_free() {
   local path
   for path in "/srv/$name" "/etc/$name" "/var/lib/$name"; do
     if [[ -e $ROOT$path ]]; then refuse "$path already exists. Pick another name, or retire the old project first (host.md §6)."; fi
+  done
+  # Another project's file, or the system's own unit: shop may have a shop-api.service before a project shop-api exists.
+  for path in "/etc/systemd/system/$name.service" "/etc/caddy/sites/$name.caddy" "/etc/cron.d/$name"; do
+    if [[ -e $ROOT$path ]]; then refuse "$path already exists, and is another project's or the system's. Pick another name."; fi
   done
   if [[ -f $SITES ]] && grep -qx -- "$name" "$SITES"; then refuse "$name is already in ${SITES#"$ROOT"}."; fi
   if id -u "$name" >/dev/null 2>&1; then refuse "An account named $name already exists."; fi

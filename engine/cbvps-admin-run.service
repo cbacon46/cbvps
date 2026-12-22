@@ -13,3 +13,5 @@ Type=oneshot
 ExecStart=/usr/local/lib/cbvps/deploy.sh --requests
 # Each request waits for the deploy lock, then deploys like the timer; stop a run that hangs.
 TimeoutStartSec=30min
+# Time to put the old commit back, packages included, when a run is stopped.
+TimeoutStopSec=5min
