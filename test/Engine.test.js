@@ -5,7 +5,7 @@ import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { FakeServer } from './support/FakeServer.js';
+import { ENGINE, FakeServer } from './support/FakeServer.js';
 
 const skip = process.platform === 'win32' ? 'the engine runs on Linux' : false;
 
@@ -240,13 +240,12 @@ test('what a power cut leaves of git doesn\'t stop later deploys', { skip }, () 
 
 // ---- What a project could do to the engine -------------------------------------------------------------------------
 
-test('hooks run in a unit of their own: ended with all they started, on no other project\'s port, away from the clone', { skip }, () => {
+test('hooks run in a unit of their own: ended with all they started, and away from the clone', { skip }, () => {
   server.addProject('alpha', { files: { 'deploy/hooks/install': 'true\n' }, deploy: false });
   const run = server.deploy('alpha');
   const line = run.log.find((entry) => entry.startsWith('systemd-run ')) ?? '';
   for (const part of ['--wait --pipe --collect --expand-environment=no', '-p User=alpha', '-p RuntimeMaxSec=600', '-p NoNewPrivileges=yes',
-    '-p SocketBindAllow=tcp:3101 -p SocketBindDeny=tcp:1-32767', '-p InaccessiblePaths=']) assert.ok(line.includes(part), `${part} in ${line}`);
-  assert.match(server.read('etc/systemd/system/alpha.service'), /^SocketBindAllow=tcp:3101\nSocketBindDeny=tcp:1-32767$/m);
+    '-p InaccessiblePaths=']) assert.ok(line.includes(part), `${part} in ${line}`);
 });
 
 test('files a hook swaps for a pipe or a link in the release fool nobody', { skip }, () => {
@@ -279,4 +278,21 @@ test('a site with a password is Caddy\'s to read, not everyone\'s', { skip }, ()
   server.addProject('beta', { port: 3102 });
   assert.equal(statSync(server.at('etc/caddy/sites/alpha.caddy')).mode & 0o777, 0o640);
   assert.equal(statSync(server.at('etc/caddy/sites/beta.caddy')).mode & 0o777, 0o644);
+});
+
+test('only a project\'s own account may answer on its port, from its first deploy until it is removed', { skip }, () => {
+  server.addServerRepo();
+  server.write('etc/systemd/system/cbvps-ports.service', '');
+  server.addAccount('alpha');
+  server.addProject('alpha');
+  const rule = /^\t\ttcp sport 3101 meta skuid != 999 drop$/m;
+  assert.match(server.read('etc/cbvps/ports.nft'), rule);
+  server.addProject('beta', { port: 3102, deploy: false });
+  server.addAccount('beta');
+  server.deploy('--auto');
+  const run = server.deploy('--auto');
+  assert.match(server.read('etc/cbvps/ports.nft'), /tcp sport 3102 /);
+  assert.ok(!run.log.some((line) => line.includes('cbvps-ports')), 'loaded only when something changed');
+  assert.ok(server.runScript(ENGINE, ['alpha', '--remove'], { input: 'alpha\n' }).log.includes('systemctl reload-or-restart cbvps-ports.service'));
+  assert.doesNotMatch(server.read('etc/cbvps/ports.nft'), rule);
 });

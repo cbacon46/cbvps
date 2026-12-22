@@ -34,7 +34,7 @@ The code is in `/srv/<name>/current`, read-only. A new release is a new folder, 
 ## 3. Hooks
 `deploy/hooks/<name>`, bash, each optional. They run as the project's account, in the new release, with the app's settings, and `DEPLOY_FROM` and `DEPLOY_TO` (commits; `DEPLOY_FROM` is empty the first time), `KEEP_BACKUPS`. Each has ten minutes; a non-zero exit stops the deploy.
 
-What a hook leaves running is ended with it. A test that starts a server listens on port 0 (any free one): `PORT` is the running release's, and other ports up to 32767 are closed to it, as they are to the app. There is no `.git` in a release.
+What a hook leaves running is ended with it. A test that starts a server listens on port 0 (any free one): `PORT` is the running release's. There is no `.git` in a release.
 
 | In this order | |
 |---|---|

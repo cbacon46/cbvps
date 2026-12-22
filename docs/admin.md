@@ -1,7 +1,7 @@
 # The Admin Page
 
 **Status:** v2.0 (the overhaul: on the web with passkeys as well as over SSH, an overview that starts with what is wrong, numbers from the monitor, a log file per deploy, more actions) · **Updated:** 2026-12-22
-**Related:** [host.md](host.md) (the server and the engine, H1–H39) · [formats.md](formats.md) (the status files, logs, requests and monitor files it shares with them)
+**Related:** [host.md](host.md) (the server and the engine, H1–H40) · [formats.md](formats.md) (the status files, logs, requests and monitor files it shares with them)
 
 One page to run the server from: what is up, what needs attention, what each deploy did, and the buttons to act on it. It is at `https://admin.<DOMAIN>`, opened with a passkey, and through an SSH tunnel, which needs none.
 

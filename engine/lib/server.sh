@@ -319,7 +319,20 @@ refresh_server() {
   remove_path "$out"
   if finish_install; then keep_install; else restore_install; fi
   update_landing
+  update_ports
   switch_units
+}
+
+# Writes the rules for the projects' ports and loads them, when a project came, went or got another port (H40).
+update_ports() {
+  local rules unit=cbvps-ports.service
+  rules=$(render_ports)
+  if [[ -f $PORT_RULES && $(cat "$PORT_RULES") == "$rules" ]]; then return 0; fi
+  echo "$rules" >"$PORT_RULES.new"
+  mv -f "$PORT_RULES.new" "$PORT_RULES"
+  if [[ -f $ROOT/etc/systemd/system/$unit ]] && unit_wanted "$unit"; then
+    systemctl reload-or-restart "$unit" || warn "Loading the rules for the projects' ports failed. See: systemctl status $unit"
+  fi
 }
 
 # Turns cbvps's units on or off when what they wait for changed: setup, or a setting.

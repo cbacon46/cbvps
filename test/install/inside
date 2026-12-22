@@ -100,10 +100,6 @@ createServer((request, response) => {
   if (request.url === '/add') writeFileSync(data, 'kept');
   let stored = ''; try { stored = readFileSync(data, 'utf8'); } catch {}
   let escaped = 'no'; try { writeFileSync(__dirname + '/x', ''); escaped = 'yes'; } catch {}
-  if (request.url === '/port') {
-    const other = createServer().on('error', (error) => response.end(`other-port=${error.code}`));
-    return other.listen(3999, '127.0.0.1', () => { other.close(); response.end('other-port=yes'); });
-  }
   let secrets = 'no'; try { readFileSync('/etc/cbvps/host.conf'); secrets = 'yes'; } catch {}
   response.end(`version 1 greeting=${process.env.GREETING} data=${stored} wrote-code=${escaped} read-secrets=${secrets} uid=${process.getuid()}`);
 }).listen(process.env.PORT, process.env.HOST);
@@ -115,7 +111,7 @@ JS
   cat >/root/work/demo/deploy/hooks/test <<'SH'
 node --check server.js
 listen() { node -e 'require("net").createServer().on("error", (e) => { console.log(e.code); }).listen(+process.argv[1], "127.0.0.1", function () { console.log("yes"); this.close(); })' "$1"; }
-{ echo "any-port=$(listen 0) other-port=$(listen 3998) clone=$(ls /srv/demo/repo 2>/dev/null | wc -l) home=$HOME"; } >"$DATA_DIR/hook"
+{ echo "any-port=$(listen 0) clone=$(ls /srv/demo/repo 2>/dev/null | wc -l) home=$HOME"; } >"$DATA_DIR/hook"
 (trap '' HUP; exec -a left-by-a-hook sleep 1000) >/dev/null 2>&1 &
 SH
   commit demo 'First'
@@ -143,7 +139,7 @@ installing() {
 the_server() {
   step 'The server'
   local unit
-  for unit in caddy.service cbvps-deploy.timer cbvps-monitor.timer cbvps-backup.timer cbvps-admin.service cbvps-admin-web.service cbvps-admin-run.path fail2ban.service; do
+  for unit in caddy.service cbvps-deploy.timer cbvps-monitor.timer cbvps-backup.timer cbvps-admin.service cbvps-admin-web.service cbvps-admin-run.path cbvps-ports.service fail2ban.service; do
     check "$unit is running" systemctl is-active --quiet "$unit"
   done
   check 'the admin account has root'\''s key, and only that one' diff /root/key.pub /home/owner/.ssh/authorized_keys
@@ -178,13 +174,6 @@ a_project() {
   check 'it can'\''t change its code' says 'wrote-code=no' page demo.$DOMAIN/
   check 'it can'\''t read the server'\''s secrets' says 'read-secrets=no' page demo.$DOMAIN/
   check 'it keeps its data' says 'data=kept' page demo.$DOMAIN/add
-  # systemd limits ports through cgroup v2, which Ubuntu 24.04 has and a container on an older host hasn't.
-  if [[ $(stat -fc %T /sys/fs/cgroup) == cgroup2fs ]]; then
-    check 'it can'\''t listen on another project'\''s port' says 'other-port=EPERM' page demo.$DOMAIN/port
-    check 'nor can its hooks' says 'other-port=EPERM' cat /var/lib/demo/hook
-  else
-    echo '  NOT CHECKED: that a project can listen on its own port only. This host has no cgroup v2.'
-  fi
   check 'a hook can listen on a free port' says 'any-port=yes' cat /var/lib/demo/hook
   check 'they don'\''t see the clone' says 'clone=0' cat /var/lib/demo/hook
   check 'and nothing they started is left' not pgrep -f left-by-a-hook
@@ -192,6 +181,17 @@ a_project() {
   check 'or on its socket' not setpriv --reuid=demo --regid=demo --clear-groups curl -s --unix-socket /run/caddy/admin.sock http://localhost/config/
   check 'and Caddy has one' test -S /run/caddy/admin.sock
   check 'it listens on this machine only' says '127.0.0.1:3001' ss -Hltn
+  check 'the rules for the ports are loaded' says 'tcp sport 3001' nft list table inet cbvps
+  systemctl stop demo.service
+  setpriv --reuid=nobody --regid=nogroup --clear-groups node -e 'require("http").createServer((q, r) => r.end("impostor")).listen(3001, "127.0.0.1")' &
+  within 10 says '127.0.0.1:3001' ss -Hltn
+  check 'another account on its port gets no visitors' not says impostor curl -s --max-time 3 http://127.0.0.1:3001/
+  nft delete table inet cbvps
+  check '(without the rules it would)' says impostor curl -s --max-time 3 http://127.0.0.1:3001/
+  systemctl restart cbvps-ports.service
+  kill $!
+  wait $! 2>/dev/null || true
+  check 'and it comes back' cbvps restart demo
   check 'its job is scheduled' systemctl is-active --quiet demo.job-tick.timer
   check 'its job runs' systemctl start demo.job-tick.service
   check 'and did something' test -f /var/lib/demo/ticked
