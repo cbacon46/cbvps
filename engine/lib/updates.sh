@@ -12,23 +12,36 @@ start_updates() {
   NAME=$SERVER_NAME
   # Said here too, so the admin page has no moment between the request and the unit in which nothing seems to happen.
   put_updates running
-  if [[ $TRIGGER == admin ]]; then
-    if ! systemctl start --no-block "$UPDATES_UNIT"; then
-      put_updates failed "$UPDATES_UNIT didn't start"
-      exit 1
-    fi
-    return
+  if ! systemctl start --no-block "$UPDATES_UNIT"; then
+    put_updates failed "$UPDATES_UNIT didn't start"
+    refuse "$UPDATES_UNIT didn't start. See: systemctl status $UPDATES_UNIT"
   fi
+  if [[ $TRIGGER == admin ]]; then return 0; fi
   say "Installing the security updates. To follow it, in another terminal: journalctl -fu $UPDATES_UNIT"
-  local status=0 result detail
-  systemctl start "$UPDATES_UNIT" || status=$?
+  local result detail
+  wait_for_updates
   IFS=$'\t' read -r _ result detail < <(marker "$STATUS_ROOT/$NAME/updates") || true
-  if [[ $status -ne 0 || $result != ok ]]; then
-    if [[ $result == running ]]; then put_updates failed "$UPDATES_UNIT didn't start"; fi
-    refuse "Installing them failed. See: journalctl -u $UPDATES_UNIT"
-  fi
+  if [[ $result != ok ]]; then refuse "Installing them failed${detail:+: $detail}. See: journalctl -u $UPDATES_UNIT"; fi
   say "Done${detail:+: $detail}."
   if [[ -f $ROOT/run/reboot-required ]]; then say 'The server needs a reboot for them to count: sudo reboot'; fi
+}
+
+# Waits until the unit has said how it went. It asks again and again rather than have systemctl wait: an update of
+# systemd restarts systemd, which cuts off whoever is waiting for it while the unit runs on. A unit that isn't running
+# for ten seconds, and said nothing, never will.
+wait_for_updates() {
+  local idle=0
+  while [[ $(marker "$STATUS_ROOT/$NAME/updates" | cut -f2) == running ]]; do
+    if ((idle >= 5)); then
+      put_updates failed 'it ended without saying how it went'
+      return 0
+    fi
+    sleep 2
+    case $(systemctl show --property=ActiveState --value "$UPDATES_UNIT" 2>/dev/null || true) in
+      activating | active | deactivating) idle=0 ;;
+      *) idle=$((idle + 1)) ;;
+    esac
+  done
 }
 
 # --install-updates (cbvps-updates.service): Ubuntu's own unattended-upgrade, so what it may install, and that it never

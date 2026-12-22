@@ -23,6 +23,9 @@ const STAND_INS = {
   systemctl: `echo "systemctl $*" >>"$CBVPS_TEST_LOG"
 api=\${CBVPS_ROOT:?}/run/caddy/admin.sock
 case $* in
+  # Runs the unit when a test says so (updatesUnitRuns), and forgets about it, as after a restart of systemd.
+  'start --no-block cbvps-updates.service')
+    if [ -e "$CBVPS_TEST_STATE/updates-unit" ]; then bash "$CBVPS_ROOT/usr/local/lib/cbvps/deploy.sh" --install-updates || true; fi ;;
   'restart caddy'|'reload caddy'|'reload-or-restart caddy')
     wanted=; has=
     if grep -qs 'admin unix//run/caddy/admin.sock' "$CBVPS_ROOT/etc/caddy/Caddyfile"; then wanted=1; fi
@@ -203,6 +206,11 @@ export class FakeServer {
     const file = join(this.state, 'health-fails');
     if (fails) writeFileSync(file, '');
     else rmSync(file, { force: true });
+  }
+
+  /** Has systemctl run the updates unit when it is started. */
+  updatesUnitRuns() {
+    writeFileSync(join(this.state, 'updates-unit'), '');
   }
 
   /**
