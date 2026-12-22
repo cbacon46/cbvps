@@ -9,6 +9,7 @@ engine/lib/migrate.sh usr/local/lib/cbvps/lib/migrate.sh 644
 engine/lib/server.sh usr/local/lib/cbvps/lib/server.sh 644
 engine/lib/requests.sh usr/local/lib/cbvps/lib/requests.sh 644
 engine/lib/backup.sh usr/local/lib/cbvps/lib/backup.sh 644
+engine/lib/updates.sh usr/local/lib/cbvps/lib/updates.sh 644
 engine/deploy.sh usr/local/lib/cbvps/deploy.sh 755
 engine/cbvps usr/local/bin/cbvps 755
 engine/deploy usr/local/bin/deploy 755
@@ -21,6 +22,7 @@ engine/cbvps-deploy.service etc/systemd/system/cbvps-deploy.service 644
 engine/cbvps-deploy.timer etc/systemd/system/cbvps-deploy.timer 644
 engine/cbvps-backup.service etc/systemd/system/cbvps-backup.service 644
 engine/cbvps-backup.timer etc/systemd/system/cbvps-backup.timer 644
+engine/cbvps-updates.service etc/systemd/system/cbvps-updates.service 644
 engine/cbvps-admin.service etc/systemd/system/cbvps-admin.service 644
 engine/cbvps-admin-web.service etc/systemd/system/cbvps-admin-web.service 644
 engine/cbvps-admin-run.path etc/systemd/system/cbvps-admin-run.path 644

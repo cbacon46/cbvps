@@ -12,7 +12,7 @@ import {
 } from './Format.js';
 import {
   aftermath, badges, isBusy, lastFailure, NAMES, projectAttention, RUNNING, serverAttention, sortViews, standing, summary,
-  usage, whyDown, worstFirst,
+  updatesWaiting, usage, whyDown, worstFirst,
 } from './State.js';
 
 /**
@@ -327,7 +327,7 @@ export function overviewPage(frame, { server, views, now }) {
       </table>`}
     </section>
     <section class="card">
-      <div class="card-head"><h2>Server${isBusy(server.project) ? html` ${badge({ kind: 'busy', text: server.project.running ? 'Upgrading' : 'Queued' })}` : ''}</h2> <a href="${projectUrl(SERVER_NAME)}">Versions, backups and settings</a></div>
+      <div class="card-head"><h2>Server${isBusy(server.project) ? html` ${badge({ kind: 'busy', text: server.project.running ? server.project.running.action === 'updates' ? RUNNING.updates : 'Upgrading' : 'Queued' })}` : ''}</h2> <a href="${projectUrl(SERVER_NAME)}">Versions, backups and settings</a></div>
       ${serverStats(server, now)}
     </section>`,
   });
@@ -512,6 +512,27 @@ export function projectPage(frame, { view, choices, serviceLog, failureLog, runn
 
 // ---- The server's page (GET /project/cbvps) ------------------------------------------------------------------------
 
+/** The unit that installs security updates; its log is the journal's. */
+const UPDATES_UNIT = 'cbvps-updates.service';
+
+/** Ubuntu's security updates (host.md H5): how many wait, and how the last install asked for here went. @param {ServerView} server @param {number} now */
+function updatesSection(server, now) {
+  const { project } = server;
+  const { updates } = project;
+  const waiting = updatesWaiting(server);
+  const log = html`<a href="${logsUrl(SERVER_NAME, UPDATES_UNIT, 100)}">Its log</a>`;
+  return html`<section class="card" id="updates">
+      <h2>Security updates</h2>
+      <p>${waiting === null ? html`<span class="muted">How many are waiting isn't known right now.</span>` : waiting > 0
+        ? html`<span class="warn">${plural(waiting, 'update')} waiting.</span>` : html`<span class="ok">None waiting.</span>`}</p>${updates?.result === 'running' ? html`
+      <p>Installing them now · ${log}</p>` : updates ? html`
+      <p>${updates.result === 'ok' ? html`<span class="ok">The last install from here went well` : html`<span class="bad">The last install from here failed`}</span>, ${ago(updates.at, now)}${
+        updates.detail ? html` <span class="muted">${updates.detail}</span>` : ''} · ${log}</p>` : ''}
+      <p class="muted">Ubuntu installs them by itself every day. The server never reboots by itself: when an update needs that, it is said at the top of this page.</p>${isBusy(project) ? '' : html`
+      <p class="buttons"><a class="button${waiting ? '' : ' button-quiet'}" href="${confirmUrl(SERVER_NAME, 'updates')}">Install them now</a></p>`}
+    </section>`;
+}
+
 /**
  * @param {Frame} frame
  * @param {object} data
@@ -546,6 +567,7 @@ export function serverPage(frame, { server, failureLog, running, now }) {
       <p class="muted">The engine hasn't written the server's status yet.</p>`}${waitingList(project, now)}${busy ? '' : html`
       <p class="buttons"><a class="button${newer ? '' : ' button-quiet'}" href="${confirmUrl(SERVER_NAME, 'deploy')}">${snapshot?.latest ? `Upgrade to ${snapshot.latest}` : 'Upgrade'}</a></p>`}${autoUpdate(project, busy)}
     </section>
+    ${updatesSection(server, now)}
     <section class="card">
       <h2>Backups</h2>${snapshot?.backups ? html`
       <p>${backup ? html`<span class="${backup.ok ? 'ok' : 'bad'}">${backup.ok ? 'The last one went well' : 'The last one failed'}</span>, ${ago(backup.at, now)}${backup.detail ? html` <span class="muted">${backup.detail}</span>` : ''}` : 'None has run yet.'}</p>

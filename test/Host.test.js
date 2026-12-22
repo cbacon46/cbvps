@@ -150,6 +150,16 @@ test('a request file in the spool folder starts the engine as root (A5, H21)', (
   assert.ok(![...service.keys()].some((key) => key.startsWith('Install.')), 'only the path unit starts it');
 });
 
+test('the updates unit is started only when asked, and dpkg is never killed halfway (H5)', () => {
+  const unit = unitSettings('engine/cbvps-updates.service');
+  assert.equal(one(unit, 'Service.Type'), 'oneshot');
+  assert.equal(one(unit, 'Service.ExecStart'), '/usr/local/lib/cbvps/deploy.sh --install-updates');
+  assert.equal(one(unit, 'Service.KillMode'), 'process');
+  assert.equal(one(unit, 'Service.TimeoutStartSec'), '2h', 'admin/Status.js counts on it');
+  assert.ok(!unit.has('Service.User'), 'it runs as root');
+  assert.ok(![...unit.keys()].some((key) => key.startsWith('Install.')));
+});
+
 const MONITOR_UNITS = ['engine/cbvps-monitor.service', 'engine/cbvps-monitor.timer'];
 
 test('the monitor runs every minute, unprivileged, and can write only its own folder (H34)', () => {

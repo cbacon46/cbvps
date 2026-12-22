@@ -8,7 +8,7 @@ import { link, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 /**
- * @typedef {'deploy' | 'redeploy' | 'restart' | 'rollback' | 'park' | 'auto-update' | 'backup'} Action
+ * @typedef {'deploy' | 'redeploy' | 'restart' | 'rollback' | 'park' | 'auto-update' | 'backup' | 'updates'} Action
  */
 
 /**

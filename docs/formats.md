@@ -49,6 +49,8 @@ The engine (root, bash), the monitor and the admin page (no privileges, Node) sh
 
 **`backup`** (in `cbvps/` only): `<time><TAB>ok|failed<TAB><detail>`, the last run.
 
+**`updates`** (in `cbvps/` only): `<time><TAB>running|ok|failed<TAB><detail>`, the last time cbvps was asked to install the security updates; Ubuntu's own nightly runs aren't in it. The time is when it started while it runs, then when it ended. One that has been `running` for more than two and a half hours was cut off.
+
 ## 2. Logs
 `/var/log/cbvps/<name>/<file>`, `640`, `root:cbvps-admin`, folders `750`: hook output may hold secrets. The admin page reads them; a name from `history` is matched against `^\d{8}T\d{6}Z-\d+\.log$` before it is used in a path.
 
@@ -63,8 +65,9 @@ rollback <40 hex>
 auto-update on
 auto-update off
 backup
+updates
 ```
-`cbvps` may hold only `deploy`, `backup` and `auto-update …`; a project anything but `backup`. The page writes `.<name>.<random>` first and links it to `<name>`, so "already exists" is "already queued". The handler takes only regular files owned by `cbvps-admin`, named for a known project, matching a form above exactly; removes every entry when done, valid or not; and logs a bad one by name and reason, never by content.
+`cbvps` may hold only `deploy`, `backup`, `updates` and `auto-update …`; a project anything but `backup` and `updates`. The page writes `.<name>.<random>` first and links it to `<name>`, so "already exists" is "already queued". The handler takes only regular files owned by `cbvps-admin`, named for a known project, matching a form above exactly; removes every entry when done, valid or not; and logs a bad one by name and reason, never by content.
 
 ## 4. The monitor
 `/var/lib/cbvps-monitor/<name>.json`, `644`, owned by `cbvps-monitor`; rewritten every minute. One per project and `server.json`. Times are seconds since the epoch.
@@ -81,7 +84,7 @@ backup
 - `service`: null for a project without one, or when systemd doesn't answer; `memory` in bytes, `cpu` a share of one core over the last minute; each null when not known
 - `certificate`: what Caddy serves for `SITE`, asked for at most hourly (`checked`); null without a `SITE`, or while parked or not deployed. `expires` is null when it couldn't be read, and `error` says why
 - `recent`: the last 120 checks, milliseconds or -1; `days`: 90, in UTC, `ms` the mean of the checks that were up, null when none was; `outages`: the last 50, `end` null while it lasts
-- `server.json`: `{ "checked", "disk": {"total","free"}, "memory": {"total","free"}, "securityUpdates": 3, "rebootNeeded": false, "certificates": [{"host","expires","error","checked"}] }` in bytes, null when not known. `certificates` has cbvps's own `SITE`, and `admin.<DOMAIN>` with `ADMIN_ACCESS=web`. So no project can be called `server`; the monitor skips one that is
+- `server.json`: `{ "checked", "disk": {"total","free"}, "memory": {"total","free"}, "securityUpdates": 3, "rebootNeeded": false, "certificates": [{"host","expires","error","checked"}] }` in bytes, null when not known. `securityUpdates` is counted hourly, and again when a run in `updates` has ended. `certificates` has cbvps's own `SITE`, and `admin.<DOMAIN>` with `ADMIN_ACCESS=web`. So no project can be called `server`; the monitor skips one that is
 - `.state.json`, `600`: the monitor's own memory (failures being counted, alerts still to send, what has been alerted). Nobody else reads it, and its form may change. Without it the monitor starts over, and doesn't alert what is already in the history
 
 ## 5. The server's own

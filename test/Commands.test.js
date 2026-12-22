@@ -153,6 +153,40 @@ test('cbvps doctor says what needs fixing', { skip }, () => {
 
 // ---- Backups -------------------------------------------------------------------------------------------------------
 
+const updates = () => server.read('var/lib/cbvps/status/cbvps/updates');
+
+test('the updates unit fetches the list, runs unattended-upgrade and says how many it installed (H5)', { skip }, () => {
+  server.securityUpdates(5);
+  const run = server.deploy('--install-updates');
+  assert.equal(run.status, 0, run.output);
+  assert.deepEqual(run.log.filter((line) => /^(apt-get|unattended)/.test(line)), [
+    'apt-get update -qq', 'apt-get -s -o Debug::NoLocking=1 dist-upgrade', 'unattended-upgrade --verbose',
+    'apt-get -s -o Debug::NoLocking=1 dist-upgrade',
+  ]);
+  assert.match(updates(), /^\d{4}-\S+Z\tok\t5 installed\n$/);
+  assert.equal(server.deploy('--install-updates').status, 0);
+  assert.match(updates(), /\tok\tnone was waiting\n$/);
+});
+
+test('updates that are held back, a list that can\'t be fetched and a run that fails are said', { skip }, () => {
+  server.securityUpdates(5, { held: 2, listsFail: true });
+  const run = server.deploy('--install-updates');
+  assert.equal(run.status, 0, run.output);
+  assert.match(run.stderr, /newest list failed/);
+  assert.match(updates(), /\tok\t3 installed, 2 still waiting\n$/);
+  server.securityUpdates(5, { fails: true });
+  assert.equal(server.deploy('--install-updates').status, 1);
+  assert.match(updates(), /\tfailed\tunattended-upgrade failed, or another package manager was running\n$/);
+});
+
+test('cbvps updates waits for the unit, and fails when it said nothing (H18)', { skip }, () => {
+  const run = command('cbvps', ['updates']);
+  assert.ok(run.log.includes('systemctl start cbvps-updates.service'), run.output);
+  assert.equal(run.status, 1, 'the stand-in for systemctl starts nothing');
+  assert.match(run.stderr, /journalctl -u cbvps-updates\.service/);
+  assert.match(updates(), /\tfailed\tcbvps-updates\.service didn't start\n$/);
+});
+
 /** Turns backups on. @returns {string} the folder standing in for the target */
 function backups() {
   const target = join(server.base, 'backups');

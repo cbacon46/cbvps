@@ -1,0 +1,16 @@
+# Installs the waiting security updates now (docs/host.md H5), with Ubuntu's own unattended-upgrade. Started by the
+# admin page's request or `cbvps updates`, so it has no [Install] section; Ubuntu's nightly run doesn't use it.
+# Output: journalctl -u cbvps-updates
+[Unit]
+Description=Install the waiting security updates
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/cbvps/deploy.sh --install-updates
+# As Ubuntu's apt-daily-upgrade.service: a stop, or a shutdown, waits for the package being installed, and never kills
+# dpkg halfway.
+KillMode=process
+TimeoutStartSec=2h
+TimeoutStopSec=900

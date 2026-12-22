@@ -17,7 +17,7 @@ import {
   errorCode, realCertificateCheck, realHealthCheck, realHostNumbers, realRunner, securityUpdates, serviceState,
 } from './Checks.js';
 import {
-  dropRecords, makePaths, newFailures, newProjectState, parseBackup, parseCertificates, parseRecord, parseSnapshot,
+  dropRecords, makePaths, newFailures, newProjectState, parseBackup, parseCertificates, parseRecord, parseSnapshot, parseUpdatesEnd,
   parseState, readSites, readText, SERVER_NAME, writeRecord, writeState,
 } from './Files.js';
 import { clearRecord, countCheck, healthTarget, keepRecord } from './Project.js';
@@ -185,14 +185,17 @@ function follow(state, condition, wrong, started, ended) {
 async function checkServer(monitor, state, now) {
   const { paths } = monitor;
   const folder = paths.status(SERVER_NAME);
-  const [lastCertificates, snapshot] = await Promise.all([
+  const [lastCertificates, snapshot, installed] = await Promise.all([
     readText(paths.server).then(parseCertificates),
     readText(`${folder}/snapshot`).then(parseSnapshot),
+    readText(`${folder}/updates`).then(parseUpdatesEnd),
   ]);
   const hosts = new Set([
     snapshot?.site ?? '', snapshot?.domain && snapshot.adminAccess === 'web' ? `admin.${snapshot.domain}` : '',
   ].filter((host) => host !== ''));
-  const updatesDue = !state.updates || now - state.updates.checked >= HOUR || now < state.updates.checked;
+  const updatesDue = !state.updates || now - state.updates.checked >= HOUR || now < state.updates.checked
+    // Just installed: the count from before would ask for it again.
+    || (installed !== null && installed >= state.updates.checked);
   const [numbers, updates, certificates, alerts, backup] = await Promise.all([
     monitor.host(paths),
     updatesDue ? securityUpdates(monitor.run) : null,

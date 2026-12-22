@@ -49,6 +49,18 @@ if [ -e "$CBVPS_TEST_STATE/health-fails-for" ] && readlink "$CBVPS_ROOT"/srv/*/c
   'systemd-analyze': `case "$*" in *nonsense*) exit 1 ;; esac`,
   // The ports something listens on, one per line in the state folder's listening file.
   ss: `[ -e "$CBVPS_TEST_STATE/listening" ] && sed 's/^/LISTEN 0 511 127.0.0.1:/; s/$/ 0.0.0.0:*/' "$CBVPS_TEST_STATE/listening" || true`,
+  // The updates waiting are the lines of the state folder's updates file; unattended-upgrade installs them all, unless
+  // updates-held says how many it leaves, or updates-fail that it fails.
+  'apt-get': `echo "apt-get $*" >>"$CBVPS_TEST_LOG"
+case " $* " in
+  *' dist-upgrade '*) cat "$CBVPS_TEST_STATE/updates" 2>/dev/null || true ;;
+  *) [ ! -e "$CBVPS_TEST_STATE/lists-fail" ] ;;
+esac`,
+  'unattended-upgrade': `echo "unattended-upgrade $*" >>"$CBVPS_TEST_LOG"
+[ -e "$CBVPS_TEST_STATE/updates-fail" ] && exit 1
+left=$(tail -n "$(cat "$CBVPS_TEST_STATE/updates-held" 2>/dev/null || echo 0)" "$CBVPS_TEST_STATE/updates" 2>/dev/null)
+printf '%s' "\${left:+$left
+}" >"$CBVPS_TEST_STATE/updates"`,
   // Keeps each tag's newest backup as a plain copy, in the folder RESTIC_REPOSITORY names.
   restic: `echo "restic $* password=$RESTIC_PASSWORD" >>"$CBVPS_TEST_LOG"
 [ "$1" = --quiet ] && shift
@@ -191,6 +203,20 @@ export class FakeServer {
     const file = join(this.state, 'health-fails');
     if (fails) writeFileSync(file, '');
     else rmSync(file, { force: true });
+  }
+
+  /**
+   * Makes security updates wait, and says what installing them does.
+   * @param {number} count @param {{ held?: number, fails?: boolean, listsFail?: boolean }} [how]
+   */
+  securityUpdates(count, { held = 0, fails = false, listsFail = false } = {}) {
+    const line = (/** @type {number} */ index) => `Inst lib${index} [1] (2 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [amd64])\n`;
+    writeFileSync(join(this.state, 'updates'), `Inst other [1] (2 Ubuntu:26.04/resolute-updates [amd64])\n${Array.from({ length: count }, (_, index) => line(index)).join('')}`);
+    writeFileSync(join(this.state, 'updates-held'), String(held));
+    for (const [file, on] of /** @type {[string, boolean][]} */ ([['updates-fail', fails], ['lists-fail', listsFail]])) {
+      if (on) writeFileSync(join(this.state, file), '');
+      else rmSync(join(this.state, file), { force: true });
+    }
   }
 
   /** Makes the lock look taken by another deploy. */

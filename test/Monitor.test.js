@@ -196,6 +196,18 @@ test('a pass writes each project and the server as formats.md §4 says', async (
   }
 });
 
+test('security updates are counted hourly, and again once an install of them has ended', async (t) => {
+  const server = makeServer(t);
+  await server.passes(3);
+  assert.equal(server.aptRuns, 1);
+  server.status('updates', `${iso(server.now)}\trunning\t\n`, 'cbvps');
+  await server.passes(2);
+  assert.equal(server.aptRuns, 1, 'not while it runs');
+  server.status('updates', `${iso(server.now - 10)}\tok\t5 installed\n`, 'cbvps');
+  await server.passes(3);
+  assert.equal(server.aptRuns, 2, 'once');
+});
+
 test('two failures in a row are an outage from the first; one alert when it starts and one when it ends', async (t) => {
   const server = makeServer(t);
   await server.passes(1);

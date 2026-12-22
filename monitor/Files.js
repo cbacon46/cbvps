@@ -225,6 +225,15 @@ export function parseBackup(text) {
   return { at, ok: result === 'ok', detail: detail.join(' ') };
 }
 
+/**
+ * When the last install of security updates asked for ended (formats.md §1), or null: none, or it is still running.
+ * @param {string | null} text
+ */
+export function parseUpdatesEnd(text) {
+  const [time = '', result = ''] = (lines(text ?? '')[0] ?? '').split('\t');
+  return result === 'ok' || result === 'failed' ? seconds(time) : null;
+}
+
 /** @param {unknown} value @returns {value is Record<string, unknown>} */
 const isObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
 /** @param {unknown} value @returns {value is number} */

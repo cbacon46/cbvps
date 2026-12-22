@@ -47,6 +47,7 @@ export const logName = (start, number = 1) => `${start.replaceAll(/[-:]/g, '')}-
  * @property {string[]} [units]
  * @property {Array<[string, string]>} [settings] name and set, empty or missing
  * @property {[string, string, string]} [backup] time, ok or failed, detail
+ * @property {[string, string, string]} [updates] time, running, ok or failed, detail
  * @property {Array<Array<string | number>>} [history] oldest first, the ten fields of formats.md §1
  * @property {[string, string, string]} [running] action, trigger, start
  */
@@ -71,6 +72,7 @@ export function writeStatus(root, name, files) {
   table('units', files.units?.map((unit) => [unit]));
   table('settings', files.settings);
   table('backup', files.backup && [files.backup]);
+  table('updates', files.updates && [files.updates]);
   table('history', files.history);
   table('running', files.running && [files.running]);
 }
@@ -320,8 +322,9 @@ export function buildDemo(root, now, { production = false, calm = false } = {}) 
       ENVIRONMENT: production ? 'production' : 'staging', DOMAIN: domain, ADMIN_ACCESS: 'web', BACKUPS: 1, ALERTS: 1, SETUP_NEEDED: '',
     },
     commits: own.map((hash, index) => [hash, iso(now - (index + 1) * 6 * DAY), `Release v2.0.${1 - index}`]),
-    units: ['cbvps-deploy.service', 'cbvps-monitor.service', 'cbvps-backup.service', 'cbvps-admin-run.service', 'cbvps-admin.service', 'cbvps-admin-web.service'],
+    units: ['cbvps-deploy.service', 'cbvps-monitor.service', 'cbvps-backup.service', 'cbvps-updates.service', 'cbvps-admin-run.service', 'cbvps-admin.service', 'cbvps-admin-web.service'],
     backup: calm ? [iso(now - 9 * HOUR), 'ok', '7 projects, 41 MB new'] : [iso(now - 9 * HOUR), 'failed', 'notes: the backup hook failed'],
+    updates: [iso(now - 12 * DAY), 'ok', '4 installed'],
     history,
   });
   writeMeasured(root, 'server', {

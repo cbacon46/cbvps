@@ -66,6 +66,7 @@ export function checkAction(project, action, value) {
     case 'deploy': return { action, value: null, choice: null };
     case 'auto-update': return value === 'on' || value === 'off' ? { action, value, choice: null } : null;
     case 'backup': return isServer && snapshot?.backups ? { action, value: null, choice: null } : null;
+    case 'updates': return isServer ? { action, value: null, choice: null } : null;
     case 'redeploy': return !isServer ? { action, value: null, choice: null } : null;
     // Neither a static nor a parked project has a service running.
     case 'restart': return !isServer && !snapshot?.isStatic && !snapshot?.parked ? { action, value: null, choice: null } : null;
@@ -97,7 +98,7 @@ export function createHandler(options = {}) {
    * @returns {Promise<ProjectView>}
    */
   async function view(name) {
-    const [project, measured] = await Promise.all([readProject(paths, name), readMeasured(paths, name)]);
+    const [project, measured] = await Promise.all([readProject(paths, name, now()), readMeasured(paths, name)]);
     const { snapshot } = project;
     /** @type {import('./State.js').Check} */
     const nothing = { up: null, since: null, detail: '', ms: null, service: null, live: false };
@@ -118,7 +119,7 @@ export function createHandler(options = {}) {
 
   /** @returns {Promise<ServerView>} */
   async function serverView() {
-    const [project, measured, live] = await Promise.all([readProject(paths, SERVER_NAME), readServerMeasured(paths), host(paths)]);
+    const [project, measured, live] = await Promise.all([readProject(paths, SERVER_NAME, now()), readServerMeasured(paths), host(paths)]);
     const fresh = measured && isFresh(measured, now()) ? measured : null;
     return {
       project,
@@ -172,7 +173,7 @@ export function createHandler(options = {}) {
   /** @param {Context} context @param {string} name */
   async function logs(context, name) {
     const query = context.url.searchParams;
-    const status = await readProject(paths, name);
+    const status = await readProject(paths, name, now());
     const main = defaultUnit(name);
     const units = status.units.includes(main) ? status.units : [main, ...status.units];
     const unit = query.get('unit') ?? main;
@@ -189,7 +190,7 @@ export function createHandler(options = {}) {
 
   /** @param {Context} context @param {string} name */
   async function deployLogRoute(context, name) {
-    const status = await readProject(paths, name);
+    const status = await readProject(paths, name, now());
     const file = context.url.searchParams.get('log') ?? '';
     // Only a file the history names, whose name was checked when it was read (formats.md §2).
     const entry = file ? status.history.find(({ log }) => log === file) : undefined;
@@ -212,7 +213,7 @@ export function createHandler(options = {}) {
   /** @param {Context} context @param {string} name */
   async function confirm(context, name) {
     const query = context.url.searchParams;
-    const status = await readProject(paths, name);
+    const status = await readProject(paths, name, now());
     const asked = checkAction(status, query.get('action'), query.get('value'));
     if (!asked) return notAnAction(context, name);
     if (mustCheck(context, name, asked)) return;
@@ -224,13 +225,13 @@ export function createHandler(options = {}) {
     const body = await readBody(context.request, MAX_FORM);
     if (body === null) return refuse(context, 413, 'Too big', 'That request is too big.', projectUrl(name));
     const form = new URLSearchParams(body);
-    const status = await readProject(paths, name);
+    const status = await readProject(paths, name, now());
     const asked = checkAction(status, form.get('action'), form.get('value'));
     if (!asked) return notAnAction(context, name);
     if (mustCheck(context, name, asked)) return;
     // A12: one request per project at a time.
     if (status.running) {
-      return refuse(context, 409, 'Already running', `A ${status.running.action} of ${inText(name)} is running. Try again when it has finished.`, projectUrl(name));
+      return refuse(context, 409, 'Already running', `${status.running.action === 'updates' ? 'An install of the security updates' : `A ${status.running.action} of ${inText(name)}`} is running. Try again when it has finished.`, projectUrl(name));
     }
     if (!(await writeRequest(paths, name, requestContent(asked.action, asked.value)))) {
       return refuse(context, 409, 'Already queued', `A request for ${inText(name)} is already queued.`, projectUrl(name));
