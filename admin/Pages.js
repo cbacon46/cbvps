@@ -111,6 +111,18 @@ const logsUrl = (name, unit, lines = LOG_SIZES[0]) =>
 const deployLogUrl = (name, entry, number) =>
   projectUrl(name, `/deploy-log?at=${encodeURIComponent(entry.start)}&n=${number}`);
 
+/**
+ * What the page calls a project: its name, or `Server` for the server repo (A13).
+ * @param {string} name
+ */
+const label = (name) => (name === SERVER_NAME ? 'Server' : name);
+
+/**
+ * The same inside a sentence.
+ * @param {string} name
+ */
+export const inText = (name) => (name === SERVER_NAME ? 'the server' : name);
+
 /** The unit whose log a project's page shows first (the contract: the main service, or the deploy for cbvps). */
 export function defaultUnit(/** @type {string} */ name) {
   return name === SERVER_NAME ? 'cbvps-deploy.service' : `${name}.service`;
@@ -159,7 +171,7 @@ ${body}
 }
 
 /** @param {string} name */
-const projectCrumb = (name) => html` <span class="sep">/</span> <a href="${projectUrl(name)}">${name}</a>`;
+const projectCrumb = (name) => html` <span class="sep">/</span> <a href="${projectUrl(name)}">${label(name)}</a>`;
 
 /**
  * A short page for a refusal or a problem.
@@ -252,17 +264,29 @@ function busyText(project, now) {
   return null;
 }
 
+/** @typedef {Array<[string, SafeHtml | string]>} Rows */
+
 /**
- * The facts for one project (A8), as a definition list.
+ * Rows as a definition list.
+ * @param {Rows} rows
+ */
+const factList = (rows) => html`<dl class="facts">${rows.map(([term, value]) => html`
+      <dt>${term}</dt><dd>${value}</dd>`)}
+    </dl>`;
+
+/**
+ * The facts for one project (A8).
  * @param {ProjectView} view
  * @param {number} now
+ * @param {Rows} [hostRows] the server's numbers, shown after its site in the overview (A13)
  */
-function facts(view, now) {
+function facts(view, now, hostRows = []) {
   const { project } = view;
   const snapshot = project.snapshot;
-  /** @type {Array<[string, SafeHtml | string]>} */
+  /** @type {Rows} */
   const rows = [];
   if (view.site) rows.push(['Site', html`<a href="https://${view.site}/">${view.site}</a>`]);
+  rows.push(...hostRows);
   if (project.isServer) {
     rows.push(['Deploy timer', serviceText(view.service, now)]);
   } else if (snapshot?.parked) {
@@ -274,7 +298,7 @@ function facts(view, now) {
     rows.push(['Health', healthText(view)]);
   }
   if (!snapshot) {
-    rows.push(['Status', html`<span class="muted">The engine hasn't written a status for ${project.name} yet. It does on its next pass, once the project is cloned.</span>`]);
+    rows.push(['Status', html`<span class="muted">The engine hasn't written a status for ${inText(project.name)} yet. It does on its next pass, once the repo is cloned.</span>`]);
   } else {
     rows.push(['Commit', html`${commitText(snapshot.commit, snapshot.subject)}${
       snapshot.commitDate ? html` <span class="muted">${formatTime(snapshot.commitDate)}</span>` : ''}`]);
@@ -293,9 +317,7 @@ function facts(view, now) {
       : html`<span class="muted">none</span>`]);
     rows.push(['Status written', when(snapshot.updated, now)]);
   }
-  return html`<dl class="facts">${rows.map(([term, value]) => html`
-      <dt>${term}</dt><dd>${value}</dd>`)}
-    </dl>`;
+  return factList(rows);
 }
 
 /**
@@ -316,10 +338,12 @@ function commitsMoved(entry) {
 // ---- The overview (GET /) ------------------------------------------------------------------------------------------
 
 /**
+ * The server's own numbers (A8).
  * @param {HostNumbers} host
  * @param {number} now
+ * @returns {Rows}
  */
-function hostSection(host, now) {
+function hostFacts(host, now) {
   /** @param {{ total: number, free: number } | null} numbers */
   const used = (numbers) => {
     if (!numbers || numbers.total <= 0) return html`<span class="muted">not known</span>`;
@@ -328,8 +352,7 @@ function hostSection(host, now) {
     return html`<span class="${percent >= 90 ? 'bad' : percent >= 75 ? 'warn' : ''}">${formatBytes(usedBytes)} of ${
       formatBytes(numbers.total)} used (${percent}%)</span>`;
   };
-  /** @type {Array<[string, SafeHtml | string]>} */
-  const rows = [
+  return [
     ['Disk', used(host.disk)],
     ['Memory', used(host.memory)],
     ['Load', host.load ? host.load.map((value) => value.toFixed(2)).join(' · ') : html`<span class="muted">not known</span>`],
@@ -339,29 +362,25 @@ function hostSection(host, now) {
       : host.rebootPending ? html`<span class="warn">pending</span>` : html`<span class="muted">not needed</span>`],
     ['Deploy timer last ran', host.timerLastRun !== null ? when(host.timerLastRun, now) : html`<span class="muted">${host.timerText}</span>`],
   ];
-  return html`    <section class="card host">
-      <h2>Server</h2>
-      <dl class="facts">${rows.map(([term, value]) => html`
-        <dt>${term}</dt><dd>${value}</dd>`)}
-      </dl>
-    </section>`;
 }
 
 /**
+ * One project's card, or the server's, which has the host's numbers too (A13).
  * @param {ProjectView} view
  * @param {number} now
+ * @param {HostNumbers} host
  */
-function projectCard(view, now) {
+function projectCard(view, now, host) {
   const { project } = view;
   const last = project.history[0];
   return html`
     <section class="card">
       <div class="card-head">
-        <h2><a href="${projectUrl(project.name)}">${project.name}</a></h2>
+        <h2><a href="${projectUrl(project.name)}">${label(project.name)}</a></h2>
         <div class="badges">${badges(view)}</div>
       </div>
       ${busyText(project, now)}
-      ${facts(view, now)}
+      ${facts(view, now, project.isServer ? hostFacts(host, now) : [])}
       <p class="last">Last: ${last
         ? html`${last.action} ${resultText(last)} ${commitsMoved(last)} by ${last.trigger}, ${when(last.start, now)}`
         : html`<span class="muted">no history yet</span>`}</p>
@@ -378,8 +397,7 @@ export function overviewPage({ host, views, now }) {
   return layout({
     title: 'Overview',
     refresh: busy,
-    body: html`${hostSection(host, now)}
-${views.map((view) => projectCard(view, now))}`,
+    body: html`${views.map((view) => projectCard(view, now, host))}`,
   });
 }
 
@@ -480,11 +498,11 @@ export function projectPage({ view, choices, now }) {
   const { project } = view;
   const busy = Boolean(project.running || project.queued);
   return layout({
-    title: project.name,
+    title: label(project.name),
     refresh: busy,
     crumbs: projectCrumb(project.name),
     body: html`    <header class="title">
-      <h1>${project.name}</h1>
+      <h1>${label(project.name)}</h1>
       <div class="badges">${badges(view)}</div>
     </header>
     <section class="card">
@@ -538,7 +556,7 @@ export function logsPage({ project, unit, units, lines, result }) {
  */
 export function deployLogPage({ project, entry, result, now }) {
   return layout({
-    title: `${project.name} ${entry.action} log`,
+    title: `${label(project.name)} ${entry.action} log`,
     crumbs: html`${projectCrumb(project.name)} <span class="sep">/</span> deploy log`,
     body: html`    <header class="title">
       <h1>${entry.action} ${resultText(entry)}</h1>
@@ -581,7 +599,7 @@ export function confirmPage({ project, action, choice, now }) {
     page = {
       title: `Fetch and deploy the server repo?`,
       command: 'deploy cbvps',
-      button: 'Fetch and deploy cbvps',
+      button: 'Fetch and deploy the server repo',
       body: html`<dl class="facts">
         <dt>From</dt><dd>${from}</dd>
         <dt>To</dt><dd>${newestText}</dd>

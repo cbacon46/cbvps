@@ -9,7 +9,7 @@ import { findEntry, knownName, readProject, readSites, rollbackChoices } from '.
 import { deployLog, realHealthCheck, realHostNumbers, realRunner, serviceState, unitLog } from './System.js';
 import { requestContent, writeRequest } from './Requests.js';
 import {
-  confirmPage, defaultUnit, deployLogPage, LOG_SIZES, logsPage, messagePage, overviewPage, projectPage,
+  confirmPage, defaultUnit, deployLogPage, inText, LOG_SIZES, logsPage, messagePage, overviewPage, projectPage,
 } from './Pages.js';
 
 /**
@@ -175,7 +175,7 @@ export function createHandler(options = {}) {
     const linesText = query.get('lines') ?? String(LOG_SIZES[0]);
     // Checked against the project's own units and the three sizes before journalctl runs (A18).
     if (!units.includes(unit)) {
-      return refuse(response, 400, 'Not one of its units', `${unit} isn't one of ${name}'s units.`, `/project/${name}`);
+      return refuse(response, 400, 'Not one of its units', `${unit} isn't one of ${inText(name)}'s units.`, `/project/${name}`);
     }
     const lines = LOG_SIZES.find((size) => String(size) === linesText);
     if (!lines) {
@@ -192,7 +192,7 @@ export function createHandler(options = {}) {
     const numberText = query.get('n') ?? '1';
     const entry = /^[1-9]\d?$/.test(numberText) ? findEntry(status.history, at, Number(numberText)) : undefined;
     if (!entry) {
-      return refuse(response, 404, 'No such deploy', `${name}'s history has no entry starting at that time.`, `/project/${name}`);
+      return refuse(response, 404, 'No such deploy', `The history of ${inText(name)} has no entry starting at that time.`, `/project/${name}`);
     }
     const result = entry.trigger === 'hand' ? null : await deployLog(run, Date.parse(entry.start), entry.seconds);
     send(response, 200, deployLogPage({ project: status, entry, result, now: now() }));
@@ -219,7 +219,7 @@ export function createHandler(options = {}) {
     const status = await readProject(paths, name);
     const checked = checkAction(status, query.get('action'), query.get('commit'));
     if (!checked) {
-      return refuse(response, 400, 'Not an action', `That isn't an action ${name} has, or the commit isn't in its rollback list.`, `/project/${name}`);
+      return refuse(response, 400, 'Not an action', `That isn't an action ${inText(name)} has, or the commit isn't in its rollback list.`, `/project/${name}`);
     }
     send(response, 200, confirmPage({ project: status, action: checked.action, choice: checked.choice, now: now() }));
   }
@@ -237,15 +237,15 @@ export function createHandler(options = {}) {
     const status = await readProject(paths, name);
     const checked = checkAction(status, form.get('action'), form.get('commit'));
     if (!checked) {
-      return refuse(response, 400, 'Not an action', `That isn't an action ${name} has, or the commit isn't in its rollback list.`, `/project/${name}`);
+      return refuse(response, 400, 'Not an action', `That isn't an action ${inText(name)} has, or the commit isn't in its rollback list.`, `/project/${name}`);
     }
     // A12: one request per project at a time.
     if (status.running) {
-      return refuse(response, 409, 'Already running', `A ${status.running.action} of ${name} is running. Try again when it has finished.`, `/project/${name}`);
+      return refuse(response, 409, 'Already running', `A ${status.running.action} of ${inText(name)} is running. Try again when it has finished.`, `/project/${name}`);
     }
     const content = requestContent(checked.action, checked.choice?.hash);
     if (!(await writeRequest(paths, name, content))) {
-      return refuse(response, 409, 'Already queued', `A request for ${name} is already queued.`, `/project/${name}`);
+      return refuse(response, 409, 'Already queued', `A request for ${inText(name)} is already queued.`, `/project/${name}`);
     }
     send(response, 303, '', { Location: `/project/${name}` });
   }
