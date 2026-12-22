@@ -293,6 +293,56 @@ test('what the server itself needs is said: failed and missed backups, a stopped
   assert.match((await send(port, '/')).body, /The disk is nearly full/);
 });
 
+test('security updates: how many wait, the button, one install at a time, and how it went (H5)', async (t) => {
+  const root = makeRoot(t);
+  writeFixture(root);
+  const count = (/** @type {number} */ securityUpdates, ago = 30) => writeMeasured(root, 'server', {
+    checked: NOW / 1000 - ago, disk: { total: 100, free: 50 }, memory: null, securityUpdates, rebootNeeded: false,
+  });
+  const { port } = await serve(t, root);
+  const page = async (path = '/project/cbvps') => (await send(port, path)).body;
+  const BUTTON = /confirm\?action=updates/;
+  assert.match(section(await page(), 'Security updates'), /isn't known|isn&#39;t known/);
+  count(5);
+  assert.match(await page('/'), /href="\/project\/cbvps#updates">5 security updates waiting/);
+  let card = section(await page(), 'Security updates');
+  assert.match(card, /5 updates waiting/);
+  assert.match(card, BUTTON);
+
+  // Under way: it is said, it reloads, and nothing else can be asked of the server.
+  writeStatus(root, 'cbvps', { updates: ['2026-12-19T11:58:00Z', 'running', ''] });
+  let body = await page();
+  assert.match(body, /Installing security updates/);
+  assert.match(body, /http-equiv="refresh"/);
+  assert.doesNotMatch(body, /confirm\?action=/);
+  assert.match(section(body, 'Security updates'), /logs\?unit=cbvps-updates\.service/);
+  const overview = await page('/');
+  assert.match(overview, /Installing security updates/);
+  assert.doesNotMatch(overview, /security updates waiting/);
+  const second = await post(port, 'cbvps', { action: 'updates' });
+  assert.equal(second.status, 409);
+  assert.match(second.body, /An install of the security updates is running/);
+
+  // Done, and the monitor hasn't counted again yet: the old count isn't repeated.
+  writeStatus(root, 'cbvps', { updates: ['2026-12-19T11:59:45Z', 'ok', '5 installed'] });
+  assert.doesNotMatch(await page('/'), /security updates waiting/);
+  card = section(await page(), 'Security updates');
+  assert.match(card, /The last install from here went well/);
+  assert.match(card, /5 installed/);
+  count(0, 5);
+  assert.match(section(await page(), 'Security updates'), /None waiting/);
+
+  count(5);
+  writeStatus(root, 'cbvps', { updates: ['2026-12-19T11:59:45Z', 'failed', 'unattended-upgrade failed'] });
+  body = await page();
+  assert.match(section(body, 'Security updates'), /The last install from here failed/);
+  assert.match(body, /5 security updates waiting/);
+  writeStatus(root, 'cbvps', { updates: ['2026-12-19T09:00:00Z', 'running', ''] });
+  card = section(await page(), 'Security updates');
+  assert.match(card, /it was cut off/, 'one the unit can\'t still be running doesn\'t block the page for ever');
+  assert.match(card, BUTTON);
+});
+
 test('the page works with no sites file and no status folders at all', async (t) => {
   const root = makeRoot(t);
   const { port } = await serve(t, root);
@@ -598,6 +648,9 @@ test('the confirm pages say what will run, and post exactly that (A16)', async (
   assert.equal(inputs(off), 'action=auto-update&value=off');
   assert.match(await confirm('action=auto-update&value=on'), /1 commit waiting now go out|go out on the next pass/);
   assert.equal(inputs(await confirm('action=backup', 'cbvps')), 'action=backup');
+  const updates = await confirm('action=updates', 'cbvps');
+  assert.equal(inputs(updates), 'action=updates');
+  assert.match(updates, /sudo cbvps updates/);
   assert.match(await confirm('action=deploy', 'cbvps'), /Upgrade cbvps\?/);
 
   for (const path of [
@@ -606,6 +659,7 @@ test('the confirm pages say what will run, and post exactly that (A16)', async (
     '/project/cbvps/confirm?action=park',
     `/project/cbvps/confirm?action=rollback&value=${fakeHash('cbvps')}`,
     '/project/alpha/confirm?action=backup',
+    '/project/alpha/confirm?action=updates',
     '/project/alpha/confirm?action=auto-update',
     '/project/alpha/confirm?action=auto-update&value=maybe',
     '/project/alpha/confirm?action=stop',
@@ -647,6 +701,7 @@ test('a request file has exactly the contract\'s name and content', async (t) =>
     { name: 'cbvps', form: { action: 'deploy' }, content: 'deploy\n' },
     { name: 'cbvps', form: { action: 'auto-update', value: 'off' }, content: 'auto-update off\n' },
     { name: 'cbvps', form: { action: 'backup' }, content: 'backup\n' },
+    { name: 'cbvps', form: { action: 'updates' }, content: 'updates\n' },
   ];
   for (const { name, form, content } of cases) {
     const reply = await post(port, name, form);
@@ -671,6 +726,7 @@ test('an action that isn\'t the project\'s, or a commit not in its list, writes 
     ['alpha', { action: 'redeploy\nrestart' }],
     ['alpha', { action: 'auto-update', value: 'on\npark' }],
     ['alpha', { action: 'backup' }],
+    ['alpha', { action: 'updates' }],
     ['cbvps', { action: 'redeploy' }],
     ['cbvps', { action: 'park' }],
     ['cbvps', { action: 'restart' }],

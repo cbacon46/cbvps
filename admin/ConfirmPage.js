@@ -115,6 +115,13 @@ function confirms(project, now) {
       <p class="note">The hold at <code>${short(snapshot.hold)}</code> stays until you deploy the newest commit.</p>` : ''}`
         : html`<p>${project.isServer ? 'New versions of cbvps' : html`New commits on ${branch}`} are still fetched and shown here, and wait until someone deploys them. It stays off through deploys by hand${project.isServer ? '' : ', unlike a hold, which the next deploy releases'}.</p>`,
     }),
+    updates: () => ({
+      title: 'Install the security updates now?',
+      command: 'cbvps updates',
+      button: 'Install them now',
+      body: html`<p>It fetches Ubuntu's newest list, then installs what Ubuntu would install by itself within a day.</p>
+      <p class="note">Services that use what is replaced restart: a project may be away for a moment, and this page may ask you to sign in again. The server doesn't reboot.</p>`,
+    }),
     backup: () => ({
       title: 'Back up now?',
       command: 'cbvps backup',

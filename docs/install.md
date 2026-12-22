@@ -43,6 +43,7 @@ It needs your SSH key among the ones the provider puts on the server. What it sa
 | Its own domain | the DNS record, then `cbvps settings <name> --hosts "shop.org www.shop.org"` and `cbvps deploy <name>` |
 | A password on it | `cbvps settings <name> --password <user>`, then `cbvps deploy <name>` |
 | Its settings | `sudoedit /etc/<name>/env`, then `cbvps restart <name>` |
+| Ubuntu's security updates | they install themselves every day; `cbvps updates` does it now. A reboot, when one is needed, is yours to do: `sudo reboot` |
 | Change the server's config | `sudoedit /etc/cbvps/host.conf`, then `cbvps setup` |
 
 **Alerts:** put an address in `ALERT_URL` (an [ntfy](https://ntfy.sh) topic with a long random name is the quickest: install its app and subscribe to the topic), run `cbvps setup`, then `cbvps test-alert`. A server that is off can't say so: for that, `HEARTBEAT_URL` with a service such as healthchecks.io.

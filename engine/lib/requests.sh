@@ -77,6 +77,7 @@ read_request() {
     'auto-update on') REQUEST=("$name" --auto-update on) ;;
     'auto-update off') REQUEST=("$name" --auto-update off) ;;
     backup) if [[ $name == "$SERVER_NAME" ]]; then REQUEST=(--backup); fi ;;
+    updates) if [[ $name == "$SERVER_NAME" ]]; then REQUEST=(--updates); fi ;;
     redeploy) if [[ $name != "$SERVER_NAME" ]]; then REQUEST=("$name" --current); fi ;;
     restart) if [[ $name != "$SERVER_NAME" ]]; then REQUEST=("$name" --restart); fi ;;
     park) if [[ $name != "$SERVER_NAME" ]]; then REQUEST=("$name" --park); fi ;;

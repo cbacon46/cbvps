@@ -102,6 +102,16 @@ test('each request runs the engine as `deploy` would, with the trigger admin, an
   assert.equal(server.snapshot('alpha').AUTO_UPDATE, 'on');
 });
 
+test('a request to install the security updates starts their unit and doesn\'t wait for it (H5)', { skip }, () => {
+  server.request('cbvps', 'updates\n');
+  const run = server.deployWith({ CBVPS_TEST_ADMIN_ACCOUNT: server.user }, '--requests');
+  assert.equal(run.status, 0, run.output);
+  assert.ok(run.log.includes('systemctl start --no-block cbvps-updates.service'), run.log.join('\n'));
+  assert.ok(!run.log.some((line) => line.startsWith('unattended-upgrade')), 'only the unit installs them');
+  assert.match(server.read('var/lib/cbvps/status/cbvps/updates'), /^\d{4}-\S+Z\trunning\t\n$/, 'the page shows it from here on');
+  assert.ok(!server.exists('var/spool/cbvps-admin/cbvps'));
+});
+
 test('a bad request is dropped, logged without its content, and its file removed; nothing runs', { skip }, () => {
   const admin = { CBVPS_TEST_ADMIN_ACCOUNT: server.user };
   server.addProject('alpha');
@@ -113,6 +123,8 @@ test('a bad request is dropped, logged without its content, and its file removed
     ['alpha', 'rollback main\n', 'not a request'],
     ['alpha', `rollback ${'a'.repeat(40)} --park\n`, 'too long'],
     ['alpha', 'backup\n', 'not a request'],
+    ['alpha', 'updates\n', 'not a request'],
+    ['cbvps', 'updates now\n', 'not a request'],
     ['alpha', 'auto-update off; id\n', 'not a request'],
     ['alpha', 'deploy\0\n', 'changed while being read'],
     ['alpha', '', 'not a request'],

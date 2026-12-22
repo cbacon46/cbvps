@@ -21,6 +21,7 @@ main() {
   a_static_project
   monitoring
   backing_up
+  updating
   the_timer
   again
   uninstalling
@@ -262,6 +263,12 @@ backing_up() {
   check 'a removed project is gone' not id demo
   cbvps restore demo
   check 'and comes back from its backup, settings and all' within 20 says 'greeting=hello data=kept' page demo.$DOMAIN/
+}
+
+updating() {
+  step 'Security updates'
+  check 'they install when asked' cbvps updates
+  check 'and it says so' grep -qP '\tok\t(\d+ installed|none was waiting)' /var/lib/cbvps/status/cbvps/updates
 }
 
 the_timer() {

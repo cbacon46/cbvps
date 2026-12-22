@@ -17,7 +17,7 @@ A number that is missing was dropped or moved to host.md or formats.md.
 | A5 | **Actions are request files** ([formats.md](formats.md) §3), which the engine checks and runs as root (H21). The page runs nothing itself |
 | A6 | **It reads files, not projects:** the status folder, the monitor's files and the deploys' logs. Nothing about the server is built in: its domain, environment and settings are in `cbvps`'s snapshot. It can't read a clone, a project's data, an env file or `host.conf` |
 | A8 | **Health and usage are the monitor's.** When a project's file is missing or more than 5 minutes old, the page asks systemd and the health path itself, and says the monitor has stopped |
-| A9 | **Actions:** a project has Deploy, Redeploy, Restart, Park, Roll back, and Auto update on or off. The server has Upgrade, Back up now, and Auto update. A static project has no Restart; a parked one has only the deploys, which bring it back. A hold and auto update off are said apart: the next deploy releases a hold, and never turns auto update on (H33) |
+| A9 | **Actions:** a project has Deploy, Redeploy, Restart, Park, Roll back, and Auto update on or off. The server has Upgrade, Install security updates, Back up now, and Auto update. A static project has no Restart; a parked one has only the deploys, which bring it back. A hold and auto update off are said apart: the next deploy releases a hold, and never turns auto update on (H33) |
 | A11 | **Settings are shown, not changed:** the branch, the channel, the environment. A project's own settings are listed by name as set, empty or missing, never with a value |
 | A12 | **One request per project at a time.** While one is queued or running the page shows that, with the log so far, in place of the buttons; a second is refused |
 | A13 | **cbvps itself is "Server"** on the page; `cbvps` is its name in URLs, files and commands |
@@ -41,7 +41,7 @@ A number that is missing was dropped or moved to host.md or formats.md.
 |---|---|
 | `GET /` | How many are down, failed and healthy. **Needs attention**, worst first: projects down, a failed or missed backup, failed deploys, the disk, the timer or monitor stopped, a reboot or security updates due, certificates ending, missing settings, a new version. A row per project, problems first. The server's numbers |
 | `GET /project/<name>` | What is wrong, with the end of the log; what is deployed and what waits, with GitHub's compare link; uptime by day, response time, outages, memory, CPU, restarts, disk, certificate; the actions; the rollback list; settings by name; the last 20 deploys |
-| `GET /project/cbvps` | The server: version, channel, environment, backups, alerts, its numbers, its own deploys |
+| `GET /project/cbvps` | The server: version, channel, environment, security updates, backups, alerts, its numbers, its own deploys |
 | `GET /project/<name>/logs?unit=&lines=` | A18 |
 | `GET /project/<name>/deploy-log?log=<file>` | A18: only a file that project's history names |
 | `GET /project/<name>/confirm?action=&value=` | A16. `value` is the commit of `rollback`, or `on` or `off` for `auto-update` |

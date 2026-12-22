@@ -15,6 +15,8 @@ const UTC_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
 const UNIT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9@._-]{0,200}$/;
 const TRIGGERS = ['timer', 'hand', 'admin'];
 const ACTIONS = ['deploy', 'redeploy', 'rollback', 'restart', 'park', 'restore'];
+/** An install of security updates that has run for longer was cut off: its unit's two hours, and time to stop. */
+const UPDATES_MAX = 2.5 * 3600 * 1000;
 /** A deploy's log (formats.md §2): checked before it is used in a path. */
 export const LOG_PATTERN = /^\d{8}T\d{6}Z-\d+\.log$/;
 const HOST_PATTERN = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/;
@@ -67,6 +69,7 @@ const REPO_PATTERN = /^https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z
  * @property {string} log its file, or empty (a line from v1)
  *
  * @typedef {{ action: string, trigger: string, start: string }} Running
+ * @typedef {{ at: string, result: 'running' | 'ok' | 'failed', detail: string }} Updates
  *
  * @typedef {object} ProjectStatus
  * @property {string} name
@@ -76,8 +79,9 @@ const REPO_PATTERN = /^https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z
  * @property {string[]} units
  * @property {Array<{ name: string, state: 'set' | 'empty' | 'missing' }>} settings names only: a value is never here
  * @property {{ at: string, ok: boolean, detail: string } | null} backup the last run; cbvps's own only
+ * @property {Updates | null} updates the last install of security updates asked for here; cbvps's own only
  * @property {HistoryEntry[]} history newest first
- * @property {Running | null} running
+ * @property {Running | null} running a deploy, or on cbvps itself an install of security updates
  * @property {boolean} queued a request file is waiting
  */
 
@@ -264,6 +268,19 @@ export function parseBackup(text) {
 }
 
 /**
+ * `<time>\trunning|ok|failed\t<detail>` (formats.md §1): the last install of security updates, or null.
+ * @param {string} text
+ * @param {number} now
+ * @returns {Updates | null}
+ */
+export function parseUpdates(text, now) {
+  const [at = '', result, ...detail] = (lines(text)[0] ?? '').split('\t');
+  if (!UTC_TIME.test(at) || (result !== 'running' && result !== 'ok' && result !== 'failed')) return null;
+  if (result === 'running' && now - Date.parse(at) > UPDATES_MAX) return { at, result: 'failed', detail: 'it was cut off' };
+  return { at, result, detail: detail.join(' ') };
+}
+
+/**
  * `<action>\t<trigger>\t<start>` (formats.md §1). A marker that is there but garbled still means "running".
  * @param {string} text
  * @returns {Running}
@@ -294,20 +311,23 @@ async function exists(path) {
  * Everything the engine and the spool folder say about one project. Only for a name already checked (knownName).
  * @param {import('./Paths.js').Paths} paths
  * @param {string} name
+ * @param {number} [now]
  * @returns {Promise<ProjectStatus>}
  */
-export async function readProject(paths, name) {
+export async function readProject(paths, name, now = Date.now()) {
   const folder = paths.status(name);
-  const [snapshot, commits, units, settings, backup, history, running, queued] = await Promise.all([
+  const [snapshot, commits, units, settings, backup, updates, history, running, queued] = await Promise.all([
     readText(`${folder}/snapshot`),
     readText(`${folder}/commits`),
     readText(`${folder}/units`),
     readText(`${folder}/settings`),
     name === SERVER_NAME ? readText(`${folder}/backup`) : Promise.resolve(null),
+    name === SERVER_NAME ? readText(`${folder}/updates`) : Promise.resolve(null),
     readText(`${folder}/history`),
     readText(`${folder}/running`),
     exists(paths.request(name)),
   ]);
+  const install = updates === null ? null : parseUpdates(updates, now);
   return {
     name,
     isServer: name === SERVER_NAME,
@@ -316,8 +336,10 @@ export async function readProject(paths, name) {
     units: units === null ? [] : parseUnits(units),
     settings: settings === null ? [] : parseSettings(settings),
     backup: backup === null ? null : parseBackup(backup),
+    updates: install,
     history: history === null ? [] : parseHistory(history),
-    running: running === null ? null : parseRunning(running),
+    running: running !== null ? parseRunning(running)
+      : install?.result === 'running' ? { action: 'updates', trigger: '', start: install.at } : null,
     queued,
   };
 }

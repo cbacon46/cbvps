@@ -102,6 +102,7 @@ export function badges(view) {
 /** @type {Record<string, string>} */
 export const RUNNING = {
   deploy: 'Deploying', redeploy: 'Redeploying', rollback: 'Rolling back', restart: 'Restarting', park: 'Parking', restore: 'Restoring',
+  updates: 'Installing security updates',
 };
 /** @type {Record<string, string>} */
 export const NAMES = {
@@ -221,6 +222,16 @@ export function usage(space) {
 }
 
 /**
+ * How many security updates are waiting, or null when that isn't known: also right after installing them, until the
+ * monitor has counted again.
+ * @param {Pick<ServerView, 'project' | 'measured'>} server
+ */
+export function updatesWaiting({ project: { updates }, measured }) {
+  if (!measured || (updates?.result === 'ok' && Date.parse(updates.at) >= measured.checked)) return null;
+  return measured.securityUpdates;
+}
+
+/**
  * What needs attention on the server itself, worst first.
  * @param {ServerView} server
  * @param {number} now
@@ -265,8 +276,9 @@ export function serverAttention({ project, host, measured }, now) {
     items.push({ kind: 'warn', word: 'Setup', title: 'Setup needs to run again', text: html`Run <code>sudo cbvps-setup</code> on the server: this version has parts that stay off until then`, href });
   }
   if (host.rebootPending) items.push({ kind: 'warn', word: 'Reboot', title: 'The server needs a reboot', text: 'An update that is installed takes effect after one', href });
-  if (measured?.securityUpdates) {
-    items.push({ kind: 'warn', word: 'Updates', title: `${plural(measured.securityUpdates, 'security update')} waiting`, text: 'They are installed by themselves within a day', href });
+  const waiting = updatesWaiting({ project, measured });
+  if (waiting && project.running?.action !== 'updates') {
+    items.push({ kind: 'warn', word: 'Updates', title: `${plural(waiting, 'security update')} waiting`, text: 'They are installed by themselves within a day, or now from the Server page', href: `${href}#updates` });
   }
   if (snapshot?.latest) {
     items.push({ kind: 'info', word: 'Version', title: `cbvps ${snapshot.latest} is out`, text: snapshot.version ? `This server runs ${snapshot.version}` : '', href });

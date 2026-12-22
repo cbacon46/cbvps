@@ -9,7 +9,7 @@ set -euo pipefail
 umask 022
 
 SELF=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/${BASH_SOURCE[0]##*/}
-for part in remove common render status project migrate server requests backup; do
+for part in remove common render status project migrate server requests backup updates; do
   # shellcheck source=/dev/null
   . "$(dirname "$SELF")/lib/$part.sh"
 done
@@ -39,6 +39,8 @@ main() {
     --requests) shift; handle_requests "$@" ;;
     --backup) backup_all ;;
     --restore) shift; restore "$@" ;;
+    --updates) start_updates ;;
+    --install-updates) install_updates ;;
     # Internal: started by this script, which holds the lock.
     --projects) internal; projects_pass ;;
     --server-step) internal; server_step "$2" "${3:-}" ;;
