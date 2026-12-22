@@ -3,7 +3,7 @@
 Decisions are in [host.md](host.md); this is what to type.
 
 ## 1. Install
-You need a fresh **Ubuntu 24.04** server (1 GB of memory, amd64 or arm64), a domain, and an SSH key that signs in as root or as an account with `sudo`.
+You need a fresh **Ubuntu 26.04** server (1 GB of memory, amd64 or arm64), a domain, and an SSH key that signs in as root or as an account with `sudo`.
 
 1. **DNS:** an `A` record for the domain and a wildcard one, `*.<domain>`, both with the server's address (`AAAA` too if it has IPv6). Without a wildcard: one each for `www`, `admin` and every project
 2. **The config:** copy [host.conf.example](../host/host.conf.example) to `host.conf` on the server and fill in `ADMIN_USER`, `DOMAIN` and `CERT_EMAIL`. Everything else has a default. `CHANNEL=stable` needs a signed release to exist ([releasing.md](releasing.md)); until then use `CHANNEL=edge`

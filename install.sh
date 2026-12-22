@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs cbvps on a fresh Ubuntu 24.04 server (docs/install.md). As root, with a filled-in host/host.conf.example:
+# Installs cbvps on a fresh Ubuntu 26.04 server (docs/install.md). As root, with a filled-in host/host.conf.example:
 #   curl -fsSL https://raw.githubusercontent.com/cbacon46/cbvps/master/install.sh | sudo bash -s -- --config host.conf
 # Without --config it asks for what it needs. It only gets a copy of cbvps, at the version the config's CHANNEL says,
 # and hands over to host/cbvps-setup, which checks the server before changing anything.

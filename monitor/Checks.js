@@ -175,6 +175,6 @@ export async function serviceState(run, unit, nowMs, last) {
 export async function securityUpdates(run) {
   const result = await run('apt-get', ['-s', '-o', 'Debug::NoLocking=1', 'dist-upgrade'], APT_TIMEOUT);
   if (!result.ok) return null;
-  // Inst libssl3 [3.0.13-1] (3.0.13-2 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [amd64])
+  // Inst libssl3 [3.0.13-1] (3.0.13-2 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [amd64])
   return result.stdout.split('\n').filter((line) => /^Inst \S+ .*\([^)]*-security\b/.test(line)).length;
 }

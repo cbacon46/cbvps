@@ -164,10 +164,10 @@ test('a pass writes each project and the server as formats.md §4 says', async (
   server.snapshot({ SITE: 'shop.example.org' });
   server.ownSnapshot({ SITE: 'example.org', ADMIN_ACCESS: 'web' });
   server.apt = [
-    'Inst libssl3 [3.0.13-1] (3.0.13-2 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [amd64])',
-    'Inst curl [8.5.0-1] (8.5.0-2 Ubuntu:24.04/noble-security [amd64])',
-    'Inst not-security [1] (2 Ubuntu:24.04/noble-updates [amd64])',
-    'Conf curl (8.5.0-2 Ubuntu:24.04/noble-security [amd64])',
+    'Inst libssl3 [3.0.13-1] (3.0.13-2 Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security [amd64])',
+    'Inst curl [8.5.0-1] (8.5.0-2 Ubuntu:26.04/resolute-security [amd64])',
+    'Inst not-security [1] (2 Ubuntu:26.04/resolute-updates [amd64])',
+    'Conf curl (8.5.0-2 Ubuntu:26.04/resolute-security [amd64])',
   ].join('\n');
   await server.passes(1);
   server.unit.CPUUsageNSec = '29000000000';
@@ -647,7 +647,7 @@ test('the real health check: 200 is up, and anything else says why', async (t) =
 });
 
 test('what apt says that isn\'t an answer is not known', async () => {
-  assert.equal(await securityUpdates(async () => ({ ok: false, stdout: 'Inst a (1 Ubuntu:24.04/noble-security [all])' })), null);
+  assert.equal(await securityUpdates(async () => ({ ok: false, stdout: 'Inst a (1 Ubuntu:26.04/resolute-security [all])' })), null);
   assert.equal(await securityUpdates(async () => ({ ok: true, stdout: '' })), 0);
 });
 

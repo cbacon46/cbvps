@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# cbvps-setup (docs/host.md H11): sets up a fresh Ubuntu 24.04 server, and is safe to run again; it says what it changes.
+# cbvps-setup (docs/host.md H11): sets up a fresh Ubuntu 26.04 server, and is safe to run again; it says what it changes.
 # Always run by hand, never by the automatic deploy. The first time, install.sh runs it (docs/install.md).
 #   cbvps-setup                  set up, or bring up to date, from /etc/cbvps/host.conf
 #   cbvps-setup --config <file>  the same, after copying <file> there
@@ -88,7 +88,7 @@ preflight() {
     exit 1
   fi
   os=$(. /etc/os-release && echo "$ID $VERSION_ID")
-  if [[ $os != 'ubuntu 24.04' ]]; then problem "This is $os; cbvps runs on Ubuntu 24.04 (H9)."; fi
+  if [[ $os != 'ubuntu 26.04' ]]; then problem "This is $os; cbvps runs on Ubuntu 26.04 (H9)."; fi
   if [[ ! $(dpkg --print-architecture) =~ ^(amd64|arm64)$ ]]; then problem 'Node and Caddy are packaged for amd64 and arm64 only.'; fi
   if [[ ! -d /run/systemd/system ]]; then problem 'systemd is not running here.'; fi
   if (($(df --output=avail -k /var | tail -n 1) < 2000000)); then problem 'Less than 2 GB is free in /var.'; fi

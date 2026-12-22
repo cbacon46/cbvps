@@ -1,6 +1,6 @@
 # cbvps
 
-Installs on a bare Ubuntu 24.04 VPS from one config file and deploys projects to it: the setup script, the deploy engine, the monitor, backups, the landing page, and the admin page, at `https://admin.<DOMAIN>` with passkeys and by SSH tunnel. Bash for what runs as root, Node built-ins for the monitor, the admin page, the tests and the scripts, static HTML and CSS for the landing page. No build step and no packages. **It is a product for any server: nothing in this repo names one** (host.md H38).
+Installs on a bare Ubuntu 26.04 VPS from one config file and deploys projects to it: the setup script, the deploy engine, the monitor, backups, the landing page, and the admin page, at `https://admin.<DOMAIN>` with passkeys and by SSH tunnel. Bash for what runs as root, Node built-ins for the monitor, the admin page, the tests and the scripts, static HTML and CSS for the landing page. No build step and no packages. **It is a product for any server: nothing in this repo names one** (host.md H38).
 
 ## Source of Truth
 Every decision is in `docs/`. Read the relevant document before starting work.

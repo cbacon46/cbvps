@@ -14,8 +14,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, node: 24 }
-          - { os: ubuntu-24.04, node: 26 }
+          - { os: ubuntu-26.04, node: 24 }
+          - { os: ubuntu-26.04, node: 26 }
           - { os: windows-latest, node: 26 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
@@ -26,13 +26,13 @@ jobs:
           node-version: ${{ matrix.node }}
       - run: npm test
   shell:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
       - run: shellcheck -x -S warning install.sh host/cbvps-setup engine/deploy.sh engine/lib/*.sh engine/cbvps engine/add-site engine/deploy engine/remove-site test/install/run test/install/inside
   install:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
