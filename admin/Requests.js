@@ -8,13 +8,16 @@ import { link, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 /**
- * @typedef {'deploy' | 'redeploy' | 'restart' | 'rollback' | 'park' | 'auto-update' | 'backup' | 'updates'} Action
+ * @typedef {'deploy' | 'redeploy' | 'restart' | 'rollback' | 'park' | 'auto-update' | 'backup' | 'updates' | 'set'} Action
  */
+
+/** What the handler takes after `set` (formats.md §3), which is at most 1000 bytes with the rest of the line. */
+const CHANGES = /^(?=.{1,990}$)[A-Z][A-Z0-9_]{0,63}=[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,99}(?: [A-Z][A-Z0-9_]{0,63}=[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,99})*$/;
 
 /**
  * The line for each action, as the handler matches it exactly. The value is checked before it gets here, and again.
  * @param {Action} action
- * @param {string | null} [value] 40 lowercase hex for a rollback, `on` or `off` for auto update
+ * @param {string | null} [value] 40 lowercase hex for a rollback, `on` or `off` for auto update, `NAME=value …` for set
  */
 export function requestContent(action, value) {
   if (action === 'rollback') {
@@ -24,6 +27,10 @@ export function requestContent(action, value) {
   if (action === 'auto-update') {
     if (value !== 'on' && value !== 'off') throw new Error('Auto update is on or off.');
     return `auto-update ${value}\n`;
+  }
+  if (action === 'set') {
+    if (!value || !CHANGES.test(value)) throw new Error('A change of settings is NAME=value, with spaces between them.');
+    return `set ${value}\n`;
   }
   return `${action}\n`;
 }

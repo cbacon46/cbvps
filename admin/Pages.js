@@ -256,7 +256,7 @@ function projectRow(view, now) {
   const { project, check, measured } = view;
   const { snapshot } = project;
   const [state, ...others] = badges(view);
-  const deployed = project.history.find((entry) => entry.result === 'ok' && entry.to === snapshot?.commit && entry.action !== 'restart' && entry.action !== 'park');
+  const deployed = project.history.find((entry) => entry.result === 'ok' && entry.to === snapshot?.commit && !['restart', 'park', 'settings'].includes(entry.action));
   const uptime = snapshot?.parked || snapshot?.isStatic ? null : formatUptime(uptimeOver(measured, 30, now));
   const memory = check.service?.memory;
   const waiting = snapshot?.waiting ?? 0;
@@ -418,20 +418,37 @@ function uptimeSection({ project, check, measured }, now) {
     </section>`;
 }
 
-/** Names only (host.md H28): no value ever reaches this page. @param {ProjectStatus} project */
+/**
+ * By name, without values, but for those with choices (A11): those say which one it is, and can be changed.
+ * @param {ProjectStatus} project
+ */
 function settingsSection(project) {
   if (project.settings.length === 0) return '';
   /** @type {Record<string, [string, string]>} */
-  const words = { set: ['ok', 'set'], empty: ['muted', 'empty'], missing: ['warn', 'missing'] };
-  const order = ['missing', 'empty', 'set'];
-  const settings = [...project.settings].sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state));
+  const words = { set: ['ok', 'set'], empty: ['muted', 'empty'], missing: ['warn', 'missing'], default: ['muted', 'default'] };
+  const order = ['missing', 'empty', 'set', 'default'];
+  /** @param {import('./Status.js').Setting} setting */
+  const word = ({ state }) => html`<span class="${words[state][0]}">${words[state][1]}</span>`;
+  const withChoices = project.settings.filter(({ choices }) => choices.length > 0);
+  const canChange = Boolean(project.snapshot?.commit) && !project.snapshot?.parked && !isBusy(project);
+  const settings = project.settings.filter(({ choices }) => choices.length === 0).sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state));
   return html`
     <section class="card" id="settings">
-      <h2>Settings</h2>
-      <ul class="settings">${settings.map(({ name, state }) => html`
-        <li><code>${name}</code> <span class="${words[state][0]}">${words[state][1]}</span></li>`)}
-      </ul>
-      <p class="muted small">Values aren't shown here. Change them on the server: <code>sudo cbvps settings ${project.name}</code></p>
+      <h2>Settings</h2>${withChoices.length > 0 ? html`
+      <form method="get" action="${projectUrl(project.name, '/confirm')}" class="choices-form">
+        <input type="hidden" name="action" value="set">
+        <ul class="settings">${withChoices.map((setting) => html`
+          <li><label for="set-${setting.name}"><code>${setting.name}</code></label> ${word(setting)} ${canChange ? html`<select id="set-${setting.name}" name="${setting.name}">${setting.value === null ? html`
+            <option value="" selected>${setting.state === 'set' ? 'something else' : 'not set'}</option>` : ''}${setting.choices.map((choice) => html`
+            <option value="${choice}"${choice === setting.value ? html` selected` : ''}>${choice}</option>`)}
+          </select>` : setting.value ? html`<span>${setting.value}</span>` : ''}</li>`)}
+        </ul>${canChange ? html`
+        <p class="buttons"><button type="submit" class="button button-quiet">Change</button></p>` : ''}
+      </form>` : ''}${settings.length > 0 ? html`
+      <ul class="settings">${settings.map((setting) => html`
+        <li><code>${setting.name}</code> ${word(setting)}</li>`)}
+      </ul>` : ''}
+      <p class="muted small">${withChoices.length > 0 ? 'No other values are' : 'Values aren\'t'} shown here. Change them on the server: <code>sudo cbvps settings ${project.name}</code></p>
     </section>`;
 }
 

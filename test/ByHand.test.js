@@ -37,6 +37,10 @@ test('a commit that can\'t be deployed is refused before anything is built', { s
     ['a variable in START', { 'deploy/app.conf': 'NAME=alpha\nSTART=node $HOME/a.js\n' }, /START can't be/],
     ['Caddy syntax in CSP', { 'deploy/app.conf': 'NAME=alpha\nCSP=x" }\n' }, /CSP can't be/],
     ['a public folder outside the release', { 'deploy/app.conf': 'NAME=alpha\nPUBLIC=../../etc\n' }, /PUBLIC can't be/],
+    ['choices for a setting that is the server\'s', { 'deploy/app.conf': appConf('alpha', 'CHOICES_PORT=80 81\n') }, /CHOICES_PORT doesn't name a setting/],
+    ['choices for something that isn\'t a setting', { 'deploy/app.conf': appConf('alpha', 'CHOICES_=a\n') }, /CHOICES_ doesn't name a setting/],
+    ['a choice a shell would read', { 'deploy/app.conf': appConf('alpha', 'CHOICES_MODEL=a $(id)\n') }, /CHOICES_MODEL can't be/],
+    ['a setting without a choice', { 'deploy/app.conf': appConf('alpha', 'CHOICES_MODEL=\n') }, /CHOICES_MODEL can't be/],
     ['a job with no schedule', { 'deploy/app.conf': appConf('alpha', 'JOB_CLEAN=node a.js\n') }, /must be <calendar time> \| <command>/],
     ['a job at a time systemd doesn\'t know', { 'deploy/app.conf': appConf('alpha', 'JOB_CLEAN=nonsense | node a.js\n') }, /isn't a systemd calendar time/],
     ['a Node this server doesn\'t have', { 'package.json': '{"engines":{"node":">=99"}}' }, /needs Node >=99/],
@@ -208,6 +212,57 @@ test('--restart restarts the service and checks it, and nothing else', { skip },
   assert.equal(server.head('alpha'), first);
   server.addProject('page', { port: 3102, static: true });
   assert.match(server.deploy('page', '--restart').stderr, /is static/);
+});
+
+test('--set changes a setting to a choice app.conf lists, restarts, and touches nothing else in the env file (H41)', { skip }, () => {
+  const env = '# mine\nSECRET=hunter2\nMODEL="small"\n\n# the end\nMODEL=other\n';
+  const conf = appConf('alpha', 'CHOICES_MODEL=small  large\nCHOICES_LEVEL=low high\nMEMORY=1G\n');
+  const settings = () => server.read('var/lib/cbvps/status/alpha/settings');
+  server.addProject('alpha', { env, files: { 'deploy/app.conf': conf, '.env.example': 'SECRET=\n#MODEL=\n' } });
+  assert.equal(settings(), 'LEVEL\tdefault\t\tlow high\nMODEL\tset\t\tsmall large\nSECRET\tset\n', 'what isn\'t a choice isn\'t said');
+
+  const run = server.deploy('alpha', '--set', 'MODEL=large', 'LEVEL=high');
+  assert.equal(run.status, 0, run.output);
+  assert.equal(server.read('etc/alpha/env'), '# mine\nSECRET=hunter2\nMODEL=large\n\n# the end\nLEVEL=high\n');
+  assert.ok(run.log.includes('systemctl restart alpha.service'), run.log.join('\n'));
+  assert.deepEqual(hooks(run), []);
+  assert.deepEqual([server.history('alpha').at(-1)?.action, server.history('alpha').at(-1)?.result], ['settings', 'ok']);
+  assert.equal(settings(), 'LEVEL\tset\thigh\tlow high\nMODEL\tset\tlarge\tsmall large\nSECRET\tset\n');
+  assert.ok(!server.exists('etc/alpha/env.new'));
+
+  const before = server.read('etc/alpha/env');
+  const count = server.history('alpha').length;
+  for (const change of ['MODEL=huge', 'SECRET=hunter3', 'PORT=80', 'MODEL=small large', 'MODEL', 'MODEL=large\nSECRET=x', 'model=small']) {
+    const refused = server.deploy('alpha', '--set', 'LEVEL=low', change);
+    assert.equal(refused.status, 1, change);
+    assert.match(refused.stderr, /isn't a choice/);
+    assert.doesNotMatch(refused.output, /hunter3|huge/, 'what was typed isn\'t repeated');
+  }
+  assert.equal(server.deploy('alpha', '--set').status, 1);
+  assert.equal(server.read('etc/alpha/env'), before);
+  assert.equal(server.history('alpha').length, count);
+});
+
+test('settings the app isn\'t healthy with are put back; a parked project\'s aren\'t changed, a static one restarts nothing', { skip }, () => {
+  const files = { 'deploy/app.conf': appConf('alpha', 'CHOICES_MODEL=small large\n') };
+  server.addProject('alpha', { env: 'MODEL=small\n\n', files });
+  server.healthFails(true);
+  const run = server.deploy('alpha', '--set', 'MODEL=large');
+  assert.equal(run.status, 1);
+  assert.equal(server.read('etc/alpha/env'), 'MODEL=small\n\n');
+  assert.equal(run.log.filter((line) => line === 'systemctl restart alpha.service').length, 2, 'once with each');
+  const last = server.history('alpha').at(-1);
+  assert.deepEqual([last?.action, last?.result, last?.step, last?.note], ['settings', 'failed', 'health', 'rolled-back']);
+  server.healthFails(false);
+  server.deploy('alpha', '--park');
+  assert.match(server.deploy('alpha', '--set', 'MODEL=large').stderr, /is parked/);
+  assert.equal(server.read('etc/alpha/env'), 'MODEL=small\n\n');
+
+  server.addProject('page', { port: 3102, env: '', static: true, files: { 'deploy/app.conf': 'NAME=page\nCHOICES_MODEL=small large\n' } });
+  const still = server.deploy('page', '--set', 'MODEL=large');
+  assert.equal(still.status, 0, still.output);
+  assert.equal(server.read('etc/page/env'), 'MODEL=large\n');
+  assert.ok(!still.log.some((line) => line.startsWith('systemctl restart')));
 });
 
 test('--current builds the same commit again without fetching, and keeps the hold', { skip }, () => {

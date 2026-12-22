@@ -11,7 +11,7 @@ LOG_OUT= LOG_ERR=
 
 # Starts an action of the project in NAME, or of cbvps: from here the exit trap writes its history line, the running
 # marker says it is under way, and what is printed also goes to its log.
-#   $1 deploy, redeploy, rollback, restart, park or restore; $2 the commit it starts from; $3 the commit it goes to
+#   $1 deploy, redeploy, rollback, restart, park, settings or restore; $2 the commit it starts from; $3 the commit it goes to
 begin_action() {
   ACTION=$1 FROM=$2 TO=$3 STEP=check NOTE=
   START_EPOCH=$(date +%s)
@@ -140,7 +140,7 @@ write_project_status() {
     "NEEDS=$(one_line <<<"$needs")" "DISK_KB=$(disk_used)" "UPDATED=$(date -u +%Y-%m-%dT%H:%M:%SZ)")" &&
     put_status commits "$commits" &&
     put_status units "$(project_units)" &&
-    put_status settings "$(settings_named <<<"$(running_file "$NAME" env.example)")"
+    put_status settings "$(settings_named "$(running_file "$NAME" env.example)" "$conf")"
 }
 
 # The project's units, its service first.
@@ -151,20 +151,34 @@ project_units() {
   grep -vx -- "$NAME.service" <<<"$list" || true
 }
 
-# Each name in the .env.example given as input, and whether the server's env file has it. Never a value.
+# Each setting the project names, and whether the server's env file has it: `default` when it doesn't and needn't. A
+# value only when it is one of the choices the project's own repo lists (H41).
+#   $1 .env.example's text, $2 app.conf's
 settings_named() {
-  local key value
-  sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' | sort -u | while read -r key; do
+  local key state value choices
+  {
+    sed -n 's/^#\{0,1\}\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' <<<"$1"
+    sed -n 's/^CHOICES_\([A-Z][A-Z0-9_]*\)=.*/\1/p' <<<"$2"
+  } | sort -u | while read -r key; do
     # The server gives these itself.
     if [[ $key == PORT || $key == HOST || $key == DATA_DIR ]]; then continue; fi
-    if ! grep -qE "^[[:space:]]*$key=" "$ENV_FILE" 2>/dev/null; then
-      value=missing
-    elif [[ -z $(env_value "$ENV_FILE" "$key") ]]; then
-      value=empty
+    value=$(env_value "$ENV_FILE" "$key")
+    if [[ -n $value ]]; then
+      state='set'
+    elif grep -qE "^[[:space:]]*$key=" "$ENV_FILE" 2>/dev/null; then
+      state=empty
+    elif grep -q "^$key=" <<<"$1"; then
+      state=missing
     else
-      value='set'
+      state=default
     fi
-    printf '%s\t%s\n' "$key" "$value"
+    choices=$(setting_choices "$2" "$key")
+    if [[ -z $choices ]]; then
+      printf '%s\t%s\n' "$key" "$state"
+    else
+      if [[ " $choices " != *" $value "* ]]; then value=; fi
+      printf '%s\t%s\t%s\t%s\n' "$key" "$state" "$value" "$choices"
+    fi
   done
 }
 

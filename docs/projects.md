@@ -20,6 +20,7 @@ START=node server/Server.js
 | `HEALTH_PATH` | answers 200 when the app is up; default `/healthz` |
 | `MEMORY` | past this the app is stopped and restarted; default `512M` |
 | `JOB_<NAME>` | something to run on a schedule: `JOB_CLEANUP=*-*-* 03:00:00 \| node scripts/Cleanup.js`, a systemd calendar time and a command like `START` |
+| `CHOICES_<SETTING>` | the values the admin page may give one of the app's own settings: `CHOICES_LOG_LEVEL=info debug`, with spaces between them. Letters, digits and `._:/@+-`. Not for a secret: these values are in the repo, and the page shows which one is set. The app must work with every combination |
 | `KEEP_BACKUPS` | passed to the `backup` hook; default 10 |
 | `ROLLBACK_AFTER_MIGRATE` | `yes`: the previous release works with migrated data, so a failed health check may roll back |
 | `PRIVATE` | `yes`: never publish it without a password (`cbvps settings <name> --password <user>`) |
@@ -27,7 +28,7 @@ START=node server/Server.js
 | `CSP` | static projects: the `Content-Security-Policy`; default `default-src 'self'; frame-ancestors 'none'` |
 
 ## 2. What the app gets
-`PORT`, `HOST` (`127.0.0.1`) and `DATA_DIR` (`/var/lib/<name>`, the only folder it can write and the only one backed up), plus its own settings from `/etc/<name>/env` on the server. List the names of those in `.env.example`: `add-site` asks for them, and the admin page shows which are missing.
+`PORT`, `HOST` (`127.0.0.1`) and `DATA_DIR` (`/var/lib/<name>`, the only folder it can write and the only one backed up), plus its own settings from `/etc/<name>/env` on the server. List the names of those in `.env.example`: `add-site` asks for them, and the admin page shows which are missing. Put a `#` right before the name of one the app can do without (`#LOG_LEVEL=`): it is then `default` until the server has it, and never missing.
 
 The code is in `/srv/<name>/current`, read-only. A new release is a new folder, so nothing written next to the code would survive anyway. Its name is `<commit>-<time>`, the whole commit, so an app can tell which one it runs: there is no `.git`.
 

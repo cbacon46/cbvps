@@ -45,7 +45,7 @@ export const logName = (start, number = 1) => `${start.replaceAll(/[-:]/g, '')}-
  * @property {Record<string, string | number>} [snapshot]
  * @property {Array<[string, string, string]>} [commits] hash, date, subject
  * @property {string[]} [units]
- * @property {Array<[string, string]>} [settings] name and set, empty or missing
+ * @property {Array<string[]>} [settings] name and set, empty, missing or default; and for one with choices, its value and those
  * @property {[string, string, string]} [backup] time, ok or failed, detail
  * @property {[string, string, string]} [updates] time, running, ok or failed, detail
  * @property {Array<Array<string | number>>} [history] oldest first, the ten fields of formats.md §1
@@ -242,7 +242,9 @@ function projectFiles({ root, name, state, now, port, domain, branch = 'main' })
     },
     commits,
     units: isStatic ? [] : [`${name}.service`, `${name}-cleanup.service`, `${name}-cleanup.timer`],
-    settings: isStatic ? [] : [['SESSION_SECRET', 'set'], ['SMTP_URL', name === 'photos' ? 'missing' : 'set'], ['SMTP_FROM', 'empty']],
+    settings: isStatic ? [] : [['SESSION_SECRET', 'set'], ['SMTP_URL', name === 'photos' ? 'missing' : 'set'], ['SMTP_FROM', 'empty'],
+      ...(name === 'dndsheets' ? [['AI_MODEL', 'set', 'claude-sonnet-5-6', 'claude-sonnet-5-6 claude-opus-5-6 claude-haiku-5-5'],
+        ['AI_EFFORT', 'default', '', 'low medium high xhigh max'], ['AI_DAILY_LIMIT', 'default']] : [])],
     history,
   };
 }

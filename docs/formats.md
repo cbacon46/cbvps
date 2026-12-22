@@ -32,18 +32,18 @@ The engine (root, bash), the monitor and the admin page (no privileges, Node) sh
 
 **`units`:** the project's units, one per line, `<name>.service` first.
 
-**`settings`:** the names in `.env.example`: `<NAME><TAB>set|empty|missing`. Never a value.
+**`settings`:** the names in `.env.example` and those `app.conf` has choices for: `<NAME><TAB>set|empty|missing|default`. `default`: not on the server, and `.env.example` has it as `#<NAME>=` or not at all. One with choices (projects.md §1) has two more fields: `<TAB><value><TAB><choice> <choice> …`, the value empty unless it is one of the choices. No other value is ever here.
 
 **`running`:** only while the engine works on it: `<action><TAB><trigger><TAB><start>`.
 
 **`history`:** oldest first, the last 20. Tab-separated, 10 fields:
 `<start> <trigger> <action> <from> <to> <result> <step> <seconds> <note> <log>`
 - trigger: `timer`, `hand`, `admin`
-- action: `deploy`, `redeploy`, `rollback`, `restart`, `park`, `restore`
+- action: `deploy`, `redeploy`, `rollback`, `restart`, `park`, `settings`, `restore`
 - from, to: 40 hex; from is empty for a first deploy
 - result: `ok` or `failed`
 - step: where it failed: `check`, `checkout`, `install`, `test`, `backup`, `migrate`, `files`, `restart`, `health`
-- note: `rolled-back` when the engine went back to the old release by itself; `kept` when the health check failed and it couldn't
+- note: `rolled-back` when the engine went back to the old release, or for `settings` to the old settings, by itself; `kept` when the health check failed and it couldn't
 - log: the file in `/var/log/cbvps/<name>/`, `20261219T100000Z-<number>.log`
 - A line with 8 fields is from v1: no note, no log.
 
@@ -64,10 +64,11 @@ park
 rollback <40 hex>
 auto-update on
 auto-update off
+set <NAME>=<value> [<NAME>=<value> ...]
 backup
 updates
 ```
-`cbvps` may hold only `deploy`, `backup`, `updates` and `auto-update …`; a project anything but `backup` and `updates`. The page writes `.<name>.<random>` first and links it to `<name>`, so "already exists" is "already queued". The handler takes only regular files owned by `cbvps-admin`, named for a known project, matching a form above exactly; removes every entry when done, valid or not; and logs a bad one by name and reason, never by content.
+`cbvps` may hold only `deploy`, `backup`, `updates` and `auto-update …`; a project anything but `backup` and `updates`. The page writes `.<name>.<random>` first and links it to `<name>`, so "already exists" is "already queued". The handler takes only regular files owned by `cbvps-admin`, named for a known project, matching a form above exactly and at most 1000 bytes long; removes every entry when done, valid or not; and logs a bad one by name and reason, never by content. What `set` may change, and to what, the engine checks when it runs (host.md H41).
 
 ## 4. The monitor
 `/var/lib/cbvps-monitor/<name>.json`, `644`, owned by `cbvps-monitor`; rewritten every minute. One per project and `server.json`. Times are seconds since the epoch.

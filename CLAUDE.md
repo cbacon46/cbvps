@@ -7,7 +7,7 @@ Every decision is in `docs/`. Read the relevant document before starting work.
 
 | Document | Covers |
 |---|---|
-| `docs/host.md` | The server: setup, config, Caddy, the engine, deploys, versions, environments (H1–H40) |
+| `docs/host.md` | The server: setup, config, Caddy, the engine, deploys, versions, environments (H1–H41) |
 | `docs/projects.md` | What a project's repo provides: `deploy/app.conf` and hooks |
 | `docs/formats.md` | The files the engine, the monitor and the admin page share. Change a format there first |
 | `docs/admin.md` | The admin page: what it shows and does, and who gets in on the web (A1–A25) |
