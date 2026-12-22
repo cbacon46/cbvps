@@ -1,0 +1,336 @@
+# cbvps itself (host.md H12, H31): fetching and installing its own versions, and the files written from host.conf.
+# shellcheck shell=bash disable=SC2034,SC2154
+
+SERVER_COPY= SERVER_PUT_BACK= SERVER_TARGET= SERVER_VERSION=
+
+# `deploy cbvps [<version> | --check | --install | --auto-update on|off]`: then the projects, as the timer does.
+server_manual() {
+  case ${1:-} in
+    '') ;;
+    --check)
+      server_step check
+      return
+      ;;
+    --auto-update)
+      if [[ $# -ne 2 || ! $2 =~ ^(on|off)$ ]]; then usage; fi
+      take_lock
+      set_auto_update "$SERVER_NAME" "$2"
+      return
+      ;;
+    # What cbvps-setup runs: installs the version that is checked out, without fetching.
+    --install)
+      take_lock
+      bash "$SELF" --server-step install
+      run_projects
+      return
+      ;;
+    v*)
+      if [[ ! $1 =~ $VERSION_PATTERN ]]; then refuse "\"$1\" isn't a version, such as v2.0.0."; fi
+      ;;
+    --restart | --park | --remove) refuse 'cbvps itself has no service to restart, park or remove. To take it off the server: cbvps uninstall' ;;
+    *) refuse "cbvps goes to a version (v2.0.0), or to its channel's newest: $CHANNEL." ;;
+  esac
+  take_lock
+  bash "$SELF" --server-step manual "${1:-}"
+  run_projects
+}
+
+git_s() { git -C "$SERVER_DIR" "$@"; }
+
+# What is installed: v2.0.0, or v2.0.0-5-g1a2b3c4 five commits after it.
+installed_version() { git_s describe --tags --match 'v[0-9]*' --always HEAD 2>/dev/null || true; }
+
+# The newer version the last check found (find_target), for the status folder.
+offered_version() { marker "$SERVER_STATE/offered"; }
+
+# Whether a tag is a version signed by one of this server's signers (H31). The name is in what was signed, so a tag
+# that points at an older version's signature is refused.
+version_signed() {
+  local ref=refs/tags/$1 named
+  if [[ ! -s $SIGNERS || $(git_s cat-file -t "$ref" 2>/dev/null) != tag ]]; then return 1; fi
+  named=$(git_s cat-file tag "$ref" | sed '/^$/q' | sed -n 's/^tag //p')
+  if [[ $named != "$1" ]]; then return 1; fi
+  git_s -c gpg.ssh.program=ssh-keygen -c gpg.ssh.allowedSignersFile="$SIGNERS" -c gpg.minTrustLevel=fully verify-tag "$ref" >/dev/null 2>&1
+}
+
+# Sets SERVER_TARGET to the commit to go to, and SERVER_VERSION to its version when it has one. Empty: nothing to do.
+#   $1 auto, manual or check; $2 a version, asked for by hand
+find_target() {
+  local mode=$1 wanted=${2:-} tag newest= head
+  SERVER_TARGET= SERVER_VERSION=
+  head=$(git_s rev-parse HEAD)
+  if [[ -z $wanted && $CHANNEL == edge ]]; then
+    SERVER_TARGET=$(git_s rev-parse "refs/remotes/origin/$EDGE_BRANCH")
+  else
+    if [[ -z $wanted && $CHANNEL != stable ]]; then wanted=$CHANNEL; fi
+    if [[ -n $wanted ]]; then
+      if ! git_s rev-parse --verify --quiet "refs/tags/$wanted^{commit}" >/dev/null; then refuse "There is no version $wanted."; fi
+      # On edge everything is taken unsigned anyway.
+      if [[ $CHANNEL != edge ]] && ! version_signed "$wanted"; then
+        refuse "$wanted isn't signed by anyone in ${SIGNERS#"$ROOT"}, so it isn't installed (host.md H31)."
+      fi
+      newest=$wanted
+    else
+      while read -r tag; do
+        if [[ $tag =~ $VERSION_PATTERN ]] && version_signed "$tag"; then
+          newest=$tag
+          break
+        fi
+      done < <(git_s tag --list 'v*' --sort=-version:refname)
+    fi
+    if [[ -n $newest ]]; then
+      SERVER_TARGET=$(git_s rev-parse "refs/tags/$newest^{commit}")
+      SERVER_VERSION=$newest
+      # Following a channel never goes back: what is installed may be newer than the newest release.
+      if [[ -z ${2:-} ]] && git_s merge-base --is-ancestor "$SERVER_TARGET" HEAD; then SERVER_TARGET= SERVER_VERSION=; fi
+      if [[ -z ${2:-} && -n $SERVER_VERSION ]] && ! newer_version "$SERVER_VERSION" "$(marker "$SERVER_STATE/version")"; then
+        SERVER_TARGET= SERVER_VERSION=
+      fi
+    fi
+  fi
+  if [[ $SERVER_TARGET == "$head" && $mode != manual ]]; then SERVER_TARGET=; fi
+}
+
+# Whether version $1 is newer than $2 (empty: anything is).
+newer_version() {
+  [[ -z $2 ]] || [[ $1 != "$2" && $(printf '%s\n' "$1" "$2" | sort -V | tail -n 1) == "$1" ]]
+}
+
+# Installs a version of cbvps: when there is a newer one (or always, by hand). A failure keeps what was installed. Runs
+# as its own process, so its exit trap is its own.
+#   $1 auto, manual, install (what is checked out) or check (which changes nothing); $2 a version, for manual
+server_step() {
+  local mode=$1 wanted=${2:-} previous
+  NAME=$SERVER_NAME
+  if [[ ! -d $SERVER_DIR/.git ]]; then
+    if [[ $mode == auto ]]; then return 0; fi
+    refuse "There is no copy of cbvps at ${SERVER_DIR#"$ROOT"} (docs/install.md)."
+  fi
+  if [[ $mode != check ]]; then
+    mkdir -p "$SERVER_STATE"
+    chmod 700 "$STATE_ROOT" "$SERVER_STATE"
+    trap server_on_exit EXIT
+    server_settle
+  fi
+  previous=$(git_s rev-parse HEAD)
+  if [[ $mode == install ]]; then
+    SERVER_TARGET=$previous
+    SERVER_VERSION=$(git_s tag --points-at HEAD --list 'v*' --sort=-version:refname | grep -E "$VERSION_PATTERN" | head -n 1 || true)
+  else
+    timeout "$FETCH_TIMEOUT" git -C "$SERVER_DIR" fetch --quiet origin '+refs/heads/*:refs/remotes/origin/*' '+refs/tags/*:refs/tags/*' 9>&-
+    find_target "$mode" "$wanted"
+  fi
+  if [[ $mode == check ]]; then
+    if [[ -z $SERVER_TARGET ]]; then
+      echo "$(installed_version) is the newest on the $CHANNEL channel."
+      return 0
+    fi
+    echo "$(installed_version) -> ${SERVER_VERSION:-${SERVER_TARGET:0:7}}"
+    git_s log --format='  %h %s' "$previous..$SERVER_TARGET" -- | head -n 30
+    return 0
+  fi
+  if [[ -n $SERVER_VERSION && $SERVER_TARGET != "$previous" && -z $wanted ]]; then
+    echo "$SERVER_VERSION" >"$SERVER_STATE/offered"
+  elif [[ -f $SERVER_STATE/offered ]]; then
+    remove_path "$SERVER_STATE/offered"
+  fi
+  if [[ $mode == auto ]]; then
+    if [[ -z $SERVER_TARGET || $(auto_update "$NAME") == off || -f $SERVER_STATE/hold ]]; then return 0; fi
+    if [[ $SERVER_TARGET == "$(marker "$SERVER_STATE/failed")" ]]; then return 0; fi
+  elif [[ -z $SERVER_TARGET ]]; then
+    say "$(installed_version) is the newest on the $CHANNEL channel."
+    return 0
+  fi
+  begin_action deploy "$previous" "$SERVER_TARGET"
+  say "Installing ${SERVER_VERSION:-${SERVER_TARGET:0:7} $(git_s log -1 --format=%s "$SERVER_TARGET")}."
+  STEP=checkout
+  SERVER_COPY=$(temp_dir)
+  chmod 755 "$SERVER_COPY"
+  git_s archive --format=tar "$SERVER_TARGET" | tar -x -C "$SERVER_COPY"
+  STEP='test'
+  # Its tests ran in CI (H31). Here: that it can run on this server, with this server's config, before anything changes.
+  if ! bash "$SERVER_COPY/engine/deploy.sh" --self-check; then refuse "The new version doesn't work on this server. Nothing changed."; fi
+  STEP=files
+  install_version "$previous"
+  STEP=health
+  if ! bash "$ENGINE" --self-check >/dev/null; then refuse 'The new engine doesn'\''t work once installed.'; fi
+  SERVER_PUT_BACK=
+  remove_path "$SERVER_STATE/pending"
+  keep_install
+  if [[ -n $SERVER_VERSION ]]; then
+    echo "$SERVER_VERSION" >"$SERVER_STATE/version"
+  elif [[ -f $SERVER_STATE/version ]]; then
+    remove_path "$SERVER_STATE/version"
+  fi
+  local old
+  for old in failed offered hold; do
+    if [[ -f $SERVER_STATE/$old ]]; then remove_path "$SERVER_STATE/$old"; fi
+  done
+  # A version asked for by hand stays until `deploy cbvps` runs without one, as a project's rollback does (H18).
+  if [[ -n $wanted ]]; then
+    echo "$SERVER_TARGET" >"$SERVER_STATE/hold"
+    say "Staying on $wanted until \`deploy cbvps\` runs without a version."
+  fi
+  restart_admin "$previous"
+  say "Installed $(installed_version)."
+  if ! setup_wanted_by "$SERVER_COPY"; then say 'This version needs setup run again: sudo cbvps-setup'; fi
+}
+
+# Checks the version out and installs the files its engine/files lists, removing those the last one listed and it
+# doesn't. The checkout itself is in place: the admin page and the monitor run from it.
+#   $1 the commit that is installed
+install_version() {
+  local source destination mode rel
+  local -a new=() old=()
+  begin_install "$SERVER_STATE/replaced"
+  echo "$1" >"$SERVER_STATE/pending"
+  SERVER_PUT_BACK=$1
+  mapfile -t old < <(git_s show "$1:engine/files" 2>/dev/null | listed_files | cut -d' ' -f2)
+  git_s checkout --quiet --force --detach "$SERVER_TARGET"
+  while read -r source destination mode; do
+    install_one "$SERVER_COPY/$source" "$destination" "$mode"
+    new+=("$destination")
+  done < <(listed_files <"$SERVER_COPY/engine/files")
+  for rel in "${old[@]}"; do
+    # What v1 copied and this version writes itself stays (render_server).
+    if [[ -z $rel || $rel == etc/caddy/* ]] || printf '%s\n' "${new[@]}" | grep -xF -- "$rel" >/dev/null; then continue; fi
+    remove_one "$rel"
+  done
+  finish_install || exit 1
+}
+
+# engine/files without its comments: "<source> <destination> <mode>" lines.
+listed_files() { tr -d '\r' | grep -E '^[A-Za-z0-9._/-]+ [A-Za-z0-9._/-]+ [0-7]{3}$' || true; }
+
+# Whether setup has run for the version in folder $1.
+setup_wanted_by() {
+  local wanted done_for
+  wanted=$(sed -n 's/^SETUP_VERSION=//p' "$1/engine/lib/common.sh")
+  done_for=$(marker "$SETUP_MARK")
+  ((${done_for:-0} >= ${wanted:-0}))
+}
+
+# The admin page runs from the checkout, so it is started again when its code changed. Deploys never depend on it.
+#   $1 the commit before
+restart_admin() {
+  if [[ -z $(git_s diff --name-only "$1" HEAD -- admin/ engine/cbvps-admin.service engine/cbvps-admin-web.service 2>/dev/null) ]]; then
+    return 0
+  fi
+  local unit
+  for unit in cbvps-admin.service cbvps-admin-web.service; do
+    if [[ -f $ROOT/etc/systemd/system/$unit ]] && unit_wanted "$unit"; then
+      systemctl restart "$unit" || warn "Restarting $unit failed; deploys carry on without it. See: journalctl -u $unit"
+    fi
+  done
+}
+
+# An upgrade that was cut off is undone, and tried again.
+server_settle() {
+  if [[ ! -f $SERVER_STATE/pending ]]; then return 0; fi
+  warn 'The last upgrade was cut off; putting everything back first.'
+  SAVED=$SERVER_STATE/replaced
+  restore_install
+  git_s checkout --quiet --force --detach "$(marker "$SERVER_STATE/pending")"
+  remove_path "$SERVER_STATE/pending"
+}
+
+server_on_exit() {
+  local status=$?
+  trap - EXIT
+  keep_going
+  set +e
+  if [[ -n $SERVER_COPY ]]; then remove_path "$SERVER_COPY"; fi
+  if [[ $status -ne 0 && -n $ACTION ]]; then
+    if [[ -n $SERVER_PUT_BACK ]]; then
+      restore_install
+      git_s checkout --quiet --force --detach "$SERVER_PUT_BACK"
+      remove_path "$SERVER_STATE/pending"
+      warn "Back on $(installed_version), with the files that were installed."
+    fi
+    echo "$SERVER_TARGET" >"$SERVER_STATE/failed"
+  fi
+  end_action "$status"
+  exit "$status"
+}
+
+# --self-check: whether this copy of the engine can run here. Reads and renders everything, and changes nothing.
+self_check() {
+  local file out
+  for file in "$(dirname "$SELF")"/lib/*.sh "$SELF"; do bash -n "$file"; done
+  if [[ -f $HOST_CONF ]] && ! read_host_conf "$HOST_CONF"; then return 1; fi
+  if [[ ! -f $HOST_CONF ]]; then DOMAIN=example.org CERT_EMAIL=me@example.org ENVIRONMENT=staging CERTS=public LANDING_PAGE=yes ADMIN_ACCESS=web; fi
+  out=$(temp_dir)
+  render_server "$out"
+  set_project example
+  PORT=$FIRST_PORT HOSTS=example.$DOMAIN PRIVATE_USER= PRIVATE_HASH=
+  read_app_conf $'NAME=example\nSTART=node Server.js'
+  render_project "$out"
+  # A copy of the config that imports only what was just rendered.
+  sed -i "s|^import /etc/caddy/sites/|import $out/etc/caddy/sites/|" "$out/etc/caddy/Caddyfile"
+  CADDYFILE=$out/etc/caddy/Caddyfile
+  if ! caddy_valid; then
+    remove_path "$out"
+    return 1
+  fi
+  remove_path "$out"
+  echo 'The engine works on this server.'
+}
+
+# ---- What host.conf says -------------------------------------------------------------------------------------------
+
+# --refresh, on every pass: the Caddyfile, the server's own sites, the landing page, and which of cbvps's units are on.
+refresh_server() {
+  NAME=$SERVER_NAME
+  local out rel
+  mkdir -p "$SERVER_STATE"
+  out=$(temp_dir)
+  render_server "$out"
+  begin_install "$SERVER_STATE/rendered"
+  for rel in etc/caddy/Caddyfile etc/caddy/sites/cbvps.caddy etc/caddy/sites/cbvps-admin.caddy; do
+    if [[ -f $out/$rel ]]; then install_one "$out/$rel" "$rel" 644; else remove_one "$rel"; fi
+  done
+  remove_path "$out"
+  if finish_install; then keep_install; else restore_install; fi
+  update_landing
+  switch_units
+}
+
+# Turns cbvps's units on or off when what they wait for changed: setup, or a setting.
+switch_units() {
+  local unit wanted='' rel
+  local -a units=()
+  mapfile -t units < <(server_units)
+  for unit in "${units[@]}"; do
+    rel=etc/systemd/system/$unit
+    if [[ ! -f $ROOT/$rel ]] || ! grep -q '^\[Install\]' "$ROOT/$rel"; then continue; fi
+    if unit_wanted "$unit"; then wanted+="$unit on"$'\n'; else wanted+="$unit off"$'\n'; fi
+  done
+  if [[ -f $SERVER_STATE/units && $wanted == "$(cat "$SERVER_STATE/units")"$'\n' ]]; then return 0; fi
+  while read -r unit rel; do
+    if [[ $rel == on ]]; then
+      systemctl enable --now --quiet "$unit" || warn "Turning $unit on failed. See: systemctl status $unit"
+    elif [[ $rel == off ]]; then
+      systemctl disable --now --quiet "$unit" || true
+    fi
+  done <<<"$wanted"
+  printf '%s' "$wanted" >"$SERVER_STATE/units"
+}
+
+# Writes the landing page and copies its files, when anything differs.
+update_landing() {
+  if [[ $LANDING_PAGE != yes || ! -d $SERVER_DIR/public ]]; then return 0; fi
+  local out
+  out=$(temp_dir)
+  cp -R "$SERVER_DIR/public/." "$out/"
+  render_landing_page >"$out/Index.html"
+  # Caddy looks for index.html.
+  mv "$out/Index.html" "$out/index.html"
+  if ! diff -rq "$out" "$LANDING" >/dev/null 2>&1; then
+    if [[ -d $LANDING ]]; then remove_path "$LANDING"; fi
+    chmod -R a+rX "$out"
+    mkdir -p "$(dirname "$LANDING")"
+    cp -R "$out" "$LANDING"
+    chmod 755 "$LANDING"
+  fi
+  remove_path "$out"
+}

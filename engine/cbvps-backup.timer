@@ -1,0 +1,12 @@
+# Every night, at a time that differs per server (docs/host.md H36).
+[Unit]
+Description=Back up the projects off the server every night
+
+[Timer]
+OnCalendar=*-*-* 02:00:00
+RandomizedDelaySec=2h
+FixedRandomDelay=yes
+Persistent=true
+
+[Install]
+WantedBy=timers.target
