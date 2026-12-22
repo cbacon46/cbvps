@@ -173,16 +173,43 @@ test('a request file in the spool folder starts the engine as root (A5, H21)', (
   assert.ok(![...service.keys()].some((key) => key.startsWith('Install.')), 'only the path unit starts it');
 });
 
+const MONITOR_UNITS = ['engine/cbvps-monitor.service', 'engine/cbvps-monitor.timer'];
+
+test('the monitor runs every minute, unprivileged, and can write only its own folder (H34)', () => {
+  const timer = unitSettings('engine/cbvps-monitor.timer');
+  assert.equal(one(timer, 'Timer.OnCalendar'), 'minutely');
+  assert.equal(one(timer, 'Timer.Persistent'), 'false');
+  assert.equal(one(timer, 'Install.WantedBy'), 'timers.target');
+  const unit = unitSettings('engine/cbvps-monitor.service');
+  assert.equal(one(unit, 'Service.Type'), 'oneshot');
+  assert.equal(one(unit, 'Service.User'), 'cbvps-monitor');
+  assert.equal(one(unit, 'Service.ExecStart'), '/usr/bin/node /srv/cbvps/monitor/Monitor.js');
+  assert.equal(one(unit, 'Service.TimeoutStartSec'), '55s', 'a pass that hangs is stopped before the next');
+  assert.equal(one(unit, 'Service.StateDirectory'), 'cbvps-monitor');
+  assert.equal(one(unit, 'Service.StateDirectoryMode'), '0755', 'the admin page reads it');
+  assert.equal(one(unit, 'Service.LoadCredential'), 'host.conf:/etc/cbvps/host.conf', 'host.conf itself stays root only');
+  assert.equal(one(unit, 'Service.NoNewPrivileges'), 'yes');
+  assert.equal(one(unit, 'Service.CapabilityBoundingSet'), '');
+  assert.equal(one(unit, 'Service.ProtectSystem'), 'strict');
+  assert.equal(one(unit, 'Service.ProtectHome'), 'yes');
+  assert.ok(!unit.has('Service.ReadWritePaths'));
+  assert.ok(!unit.has('Service.IPAddressDeny'), 'the alerts go to an address outside the server');
+  assert.ok(!unit.has('Service.MemoryDenyWriteExecute'), "Node's JIT needs it off");
+  // As quiet as the deploy timer (H6).
+  assert.equal(one(unit, 'Service.LogLevelMax'), 'notice');
+  assert.equal(one(unit, 'Service.SyslogLevel'), 'notice');
+});
+
 test('no unit sets the trigger or the root: the engine decides the trigger itself', () => {
-  for (const file of [...ADMIN_UNITS, 'engine/cbvps-deploy.service']) {
+  for (const file of [...ADMIN_UNITS, ...MONITOR_UNITS, 'engine/cbvps-deploy.service']) {
     assert.doesNotMatch(read(file), /CBVPS_TRIGGER|CBVPS_ROOT/, file);
   }
 });
 
-test('the admin units are installed after the deploy units (H12)', () => {
+test('the admin and monitor units are installed after the deploy units (H12)', () => {
   const destinations = [...read('engine/files').matchAll(/^(\S+) (\S+) (\d+)$/gm)];
   const deploy = destinations.findIndex(([, source]) => source === 'engine/cbvps-deploy.service');
-  for (const file of ADMIN_UNITS) {
+  for (const file of [...ADMIN_UNITS, ...MONITOR_UNITS]) {
     const at = destinations.findIndex(([, source]) => source === file);
     assert.ok(at > deploy, `${file} comes after cbvps-deploy.service`);
     assert.equal(destinations[at][2], `etc/systemd/system/${file.slice('engine/'.length)}`);

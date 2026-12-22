@@ -71,14 +71,18 @@ backup
 ```json
 { "checked": 1766130000, "up": true, "since": 1766000000, "detail": "200", "ms": 12,
   "service": { "active": "active", "sub": "running", "since": 1766000000, "restarts": 0, "memory": 83886080, "cpu": 0.4 },
-  "certificate": { "host": "shop.example.org", "expires": 1773900000, "error": "" },
+  "certificate": { "host": "shop.example.org", "expires": 1773900000, "error": "", "checked": 1766127000 },
   "recent": [[1766129940, 11], [1766130000, 12]],
   "days": [{ "day": "2026-12-19", "checks": 1440, "ok": 1438, "ms": 13 }],
   "outages": [{ "start": 1766100000, "end": 1766100120, "detail": "HTTP 502" }] }
 ```
-- `up`: true, false, or null when there is nothing to check (static, parked, not deployed). A check while a deploy runs isn't counted. Two failures in a row are an outage; `since` is when `up` last changed
-- `recent`: the last 120 checks, milliseconds or -1; `days`: 90; `outages`: the last 50, `end` null while it lasts. `cpu` is a share of one core over the last minute
-- `server.json`: `{ "checked", "disk": {"total","free"}, "memory": {"total","free"}, "securityUpdates": 3, "rebootNeeded": false }` in bytes, null when not known
+- `up`: true, false, or null when there is nothing to check; `detail` then says why: `static`, `parked`, `not deployed`, or `not known`. Two failures in a row are an outage, which starts at the first and ends at the next success; `up` turns false with the second. `since` is when `up` last changed. `ms` is null unless the last check was a success
+- A check while a deploy runs isn't made or counted: only `checked`, `service` and `certificate` move on. A `running` marker more than an hour old doesn't count
+- `service`: null for a project without one, or when systemd doesn't answer; `memory` in bytes, `cpu` a share of one core over the last minute; each null when not known
+- `certificate`: what Caddy serves for `SITE`, asked for at most hourly (`checked`); null without a `SITE`, or while parked or not deployed. `expires` is null when it couldn't be read, and `error` says why
+- `recent`: the last 120 checks, milliseconds or -1; `days`: 90, in UTC, `ms` the mean of the checks that were up, null when none was; `outages`: the last 50, `end` null while it lasts
+- `server.json`: `{ "checked", "disk": {"total","free"}, "memory": {"total","free"}, "securityUpdates": 3, "rebootNeeded": false, "certificates": [{"host","expires","error","checked"}] }` in bytes, null when not known. `certificates` has cbvps's own `SITE`, and `admin.<DOMAIN>` with `ADMIN_ACCESS=web`. So no project can be called `server`; the monitor skips one that is
+- `.state.json`, `600`: the monitor's own memory (failures being counted, alerts still to send, what has been alerted). Nobody else reads it, and its form may change. Without it the monitor starts over, and doesn't alert what is already in the history
 
 ## 5. The server's own
 | | |
