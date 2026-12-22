@@ -179,12 +179,22 @@ test('updates that are held back, a list that can\'t be fetched and a run that f
   assert.match(updates(), /\tfailed\tunattended-upgrade failed, or another package manager was running\n$/);
 });
 
-test('cbvps updates waits for the unit, and fails when it said nothing (H18)', { skip }, () => {
+test('cbvps updates never has systemctl wait, which an update of systemd cuts off, and says how it went (H18)', { skip }, () => {
+  const silent = command('cbvps', ['updates']);
+  assert.ok(silent.log.includes('systemctl start --no-block cbvps-updates.service'), silent.output);
+  assert.equal(silent.status, 1, 'the unit never ran');
+  assert.match(silent.stderr, /it ended without saying how it went\. See: journalctl -u cbvps-updates\.service/);
+  assert.match(updates(), /\tfailed\tit ended without saying how it went\n$/);
+
+  server.updatesUnitRuns();
+  server.securityUpdates(5);
   const run = command('cbvps', ['updates']);
-  assert.ok(run.log.includes('systemctl start cbvps-updates.service'), run.output);
-  assert.equal(run.status, 1, 'the stand-in for systemctl starts nothing');
-  assert.match(run.stderr, /journalctl -u cbvps-updates\.service/);
-  assert.match(updates(), /\tfailed\tcbvps-updates\.service didn't start\n$/);
+  assert.equal(run.status, 0, run.output);
+  assert.match(run.stdout, /Done: 5 installed\./);
+  server.securityUpdates(5, { fails: true });
+  const failed = command('cbvps', ['updates']);
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /Installing them failed: unattended-upgrade failed/);
 });
 
 /** Turns backups on. @returns {string} the folder standing in for the target */
