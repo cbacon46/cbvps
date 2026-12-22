@@ -88,7 +88,12 @@ deploy_project() {
 
   # 1. check
   if [[ $MODE == auto && -f $STATE/parked ]]; then return 0; fi
-  if legacy_here; then adopt_legacy; fi
+  if legacy_here; then
+    adopt_legacy
+    # Until then the server can go back to v1 (docs/install.md §5), so nothing in the project's folder is touched, not
+    # even its owner: v1 deploys as the project's account.
+    if ! setup_done; then cannot "It runs as it did. It can move over once setup has run: sudo cbvps-setup"; fi
+  fi
   if ! why=$(read_project_conf 2>&1); then cannot "${why#"$NAME: "}"; fi
   read_project_conf
   prepare_repo

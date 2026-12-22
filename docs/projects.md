@@ -29,7 +29,12 @@ START=node server/Server.js
 ## 2. What the app gets
 `PORT`, `HOST` (`127.0.0.1`) and `DATA_DIR` (`/var/lib/<name>`, the only folder it can write and the only one backed up), plus its own settings from `/etc/<name>/env` on the server. List the names of those in `.env.example`: `add-site` asks for them, and the admin page shows which are missing.
 
-The code is in `/srv/<name>/current`, read-only. A new release is a new folder, so nothing written next to the code would survive anyway.
+The code is in `/srv/<name>/current`, read-only. A new release is a new folder, so nothing written next to the code would survive anyway. Its name is `<commit>-<time>`, the whole commit, so an app can tell which one it runs: there is no `.git`.
+
+Only the project's account can open the code. To run one of its scripts by hand:
+```
+sudo -u <name> env -C /srv/<name>/current node --env-file=/etc/<name>/env scripts/<Script>.js
+```
 
 ## 3. Hooks
 `deploy/hooks/<name>`, bash, each optional. They run as the project's account, in the new release, with the app's settings, and `DEPLOY_FROM` and `DEPLOY_TO` (commits; `DEPLOY_FROM` is empty the first time), `KEEP_BACKUPS`. Each has ten minutes; a non-zero exit stops the deploy.
