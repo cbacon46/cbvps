@@ -211,7 +211,7 @@ test('a request with a foreign Host gets a 403 and nothing else (A15)', async (t
   }
 });
 
-test('the overview shows the host, the server repo first, then the projects in the sites order', async (t) => {
+test('the overview shows the server first, its numbers and deploy in one card, then the projects in the sites order', async (t) => {
   const root = makeRoot(t);
   writeFixture(root);
   const { port } = await serve(t, root);
@@ -219,9 +219,15 @@ test('the overview shows the host, the server repo first, then the projects in t
   assert.equal(status, 200);
   assertNoScript(body);
   for (const fact of ['Disk', 'Memory', 'Load', 'Up', 'Reboot', 'Deploy timer last ran']) assert.match(body, new RegExp(`<dt>${fact}</dt>`));
-  const order = ['cbvps', 'alpha', 'beta'].map((name) => body.indexOf(`<a href="/project/${name}">${name}</a>`));
-  assert.ok(order.every((index) => index > 0), 'each has a row');
+  const order = [['cbvps', 'Server'], ['alpha', 'alpha'], ['beta', 'beta']].map(([name, label]) => body.indexOf(`<a href="/project/${name}">${label}</a>`));
+  assert.ok(order.every((index) => index > 0), 'each has a card');
   assert.deepEqual([...order].sort((a, b) => a - b), order);
+  const cards = body.split('<section class="card">').slice(1);
+  assert.equal(cards.length, 3, 'the server has one card, not two');
+  for (const text of ['<dt>Site</dt>', '<dt>Disk</dt>', '<dt>Deploy timer</dt>', 'Server change', 'badge-ok">deployed<']) {
+    assert.ok(cards[0].includes(text), `${text} in the Server card`);
+  }
+  assert.ok(!cards[1].includes('<dt>Disk</dt>'), 'only the server has the host numbers');
   assert.match(body, /Second commit/);
   assert.match(body, /1 commit waiting/);
   assert.doesNotMatch(body, /http-equiv="refresh"/, 'nothing queued or running, so no reload');
@@ -301,7 +307,7 @@ test('every project state renders, in the overview and on its page', async (t) =
     const busy = name === 'photos' || name === 'blog';
     assert.equal(/http-equiv="refresh"/.test(page.body), busy, `${name} reloads only while busy`);
     assert.equal(/class="button"/.test(page.body), !busy, `${name} has buttons only when idle`);
-    assert.match(overview.body, new RegExp(`<a href="/project/${name}">${name}</a>`));
+    assert.match(overview.body, new RegExp(`<a href="/project/${name}">${name === 'cbvps' ? 'Server' : name}</a>`));
   }
   const queued = (await send(port, '/project/photos')).body;
   assert.match(queued, /A request is queued/);
@@ -310,6 +316,23 @@ test('every project state renders, in the overview and on its page', async (t) =
   const server = (await send(port, '/project/cbvps')).body;
   assert.match(server, /confirm\?action=deploy/);
   assert.doesNotMatch(server, /action=(redeploy|restart|rollback)/, 'the server repo has Fetch and deploy only (A9, A13)');
+});
+
+test('the page calls the server repo Server, not cbvps (A13)', async (t) => {
+  const root = makeRoot(t);
+  writeFixture(root);
+  const { port } = await serve(t, root);
+  const page = (await send(port, '/project/cbvps')).body;
+  assert.match(page, /<title>Server · cbvps admin<\/title>/);
+  assert.match(page, /<h1>Server<\/h1>/);
+  const log = (await send(port, '/project/cbvps/deploy-log?at=2026-12-19T08%3A01%3A00Z')).body;
+  assert.match(log, /<title>Server deploy log/);
+  for (const body of [(await send(port, '/')).body, page, log, (await send(port, '/project/cbvps/logs')).body]) {
+    assert.doesNotMatch(body, />cbvps</);
+  }
+  assert.match((await send(port, '/project/cbvps/confirm?action=stop')).body, /an action the server has/);
+  assert.equal((await post(port, 'cbvps', { action: 'deploy' })).status, 303);
+  assert.match((await post(port, 'cbvps', { action: 'deploy' })).body, /A request for the server is already queued/);
 });
 
 test('the history links each entry to its deploy log, except one run by hand, which says so', async (t) => {
