@@ -492,6 +492,72 @@ test('`deploy <name> --restart` restarts the service only, checks health, and ch
   assert.match(cbvps.stderr, /no service to restart/);
 });
 
+test('`deploy <name> --current` runs the whole deploy on the commit checked out, without fetching, and keeps the hold', { skip: LINUX_ONLY }, () => {
+  const first = server.addProject('alpha', { port: 3101 });
+  const second = server.commit('alpha', { 'README.md': 'v2\n' });
+
+  const run = server.deploy('alpha', '--current');
+  assert.equal(run.status, 0, run.output);
+  assert.equal(server.head('alpha'), first, 'the newer commit isn\'t deployed');
+  assert.equal(server.git(server.at('srv/alpha'), 'branch', '--show-current'), 'master', 'still on the branch');
+  assert.ok(!run.log.some((line) => line.startsWith('setpriv alpha timeout')), 'nothing fetched');
+  const short = first.slice(0, 7);
+  assert.deepEqual(run.log.filter((line) => line.startsWith('hook ')), ['backup', 'install', 'test', 'migrate'].map(
+    (hook) => `hook ${hook} in alpha from=${short} to=${short} keep=3 port=3101`,
+  ));
+  assert.ok(server.exists('etc/systemd/system/alpha.service'), 'its files are installed');
+  assert.ok(run.log.includes('systemctl restart alpha.service'));
+  assert.ok(run.log.includes('curl http://127.0.0.1:3101/healthz'));
+  assert.deepEqual({ ...server.history('alpha').at(-1), start: '', seconds: '' },
+    { start: '', trigger: 'hand', action: 'redeploy', from: first, to: first, result: 'ok', step: '', seconds: '' });
+
+  // The timer still deploys the newer commit, as there was no hold.
+  assert.equal(server.deploy('--auto').status, 0);
+  assert.equal(server.head('alpha'), second);
+
+  assert.equal(server.deploy('alpha', first).status, 0);
+  const held = server.deploy('alpha', '--current');
+  assert.equal(held.status, 0, held.output);
+  assert.equal(server.head('alpha'), first);
+  assert.equal(server.read('var/lib/alpha/deploy/hold').trim(), first, 'still on hold');
+
+  // Parked, it comes back on the same commit.
+  assert.equal(server.deploy('alpha', '--park').status, 0);
+  const back = server.deploy('alpha', '--current');
+  assert.equal(back.status, 0, back.output);
+  assert.equal(server.head('alpha'), first);
+  assert.ok(server.exists('etc/systemd/system/alpha.service') && !server.exists('var/lib/alpha/deploy/parked'));
+
+  assert.notEqual(server.deploy('cbvps', '--current').status, 0, 'not for the server repo');
+});
+
+test('`deploy <name> --current` changes the failed marker only when it names the current commit', { skip: LINUX_ONLY }, () => {
+  const first = server.addProject('alpha');
+  const broken = server.commit('alpha', { 'tests-fail': '' });
+  server.deploy('--auto');
+  const marker = 'var/lib/alpha/deploy/failed';
+  assert.equal(server.read(marker).trim(), broken);
+
+  assert.equal(server.deploy('alpha', '--current').status, 0);
+  assert.equal(server.read(marker).trim(), broken, 'the newer commit is still marked, so the timer leaves it alone');
+
+  server.healthFails(true);
+  assert.notEqual(server.deploy('alpha', '--current').status, 0);
+  assert.equal(server.history('alpha').at(-1).step, 'health');
+  assert.equal(server.read(marker).trim(), broken, 'a failure doesn\'t replace it either');
+
+  // A deploy that failed its health check stays checked out and marked: redeploying it once it is healthy clears it.
+  const fixed = server.commit('alpha', { 'tests-fail': null });
+  server.deploy('--auto');
+  assert.equal(server.head('alpha'), fixed);
+  assert.equal(server.read(marker).trim(), fixed);
+  server.healthFails(false);
+  assert.equal(server.deploy('alpha', '--current').status, 0);
+  assert.equal(server.head('alpha'), fixed);
+  assert.notEqual(fixed, first);
+  assert.ok(!server.exists(marker));
+});
+
 test('the history keeps the last 20 lines', { skip: LINUX_ONLY }, () => {
   const first = server.addProject('alpha');
   const old = Array.from({ length: 20 }, (_, i) =>
@@ -654,9 +720,15 @@ test('each request runs the engine as `deploy` would, with the trigger admin, an
   const second = server.commit('alpha', { 'README.md': 'v2\n' });
   const serverLatest = server.commit('cbvps', { 'README.md': 'v2\n' });
 
+  // The commit that is checked out, though the branch has moved.
   server.request('alpha', 'redeploy\n');
   const redeploy = handleRequests();
   assert.equal(redeploy.status, 0, redeploy.output);
+  assert.equal(server.head('alpha'), first);
+
+  server.request('alpha', 'deploy\n');
+  const fetched = handleRequests();
+  assert.equal(fetched.status, 0, fetched.output);
   assert.equal(server.head('alpha'), second);
   assert.ok(!server.exists('var/spool/cbvps-admin/alpha'));
 
@@ -679,6 +751,7 @@ test('each request runs the engine as `deploy` would, with the trigger admin, an
   assert.ok(!server.exists('var/spool/cbvps-admin/cbvps'));
 
   assert.deepEqual(server.history('alpha').map(({ trigger, action, from, to, result }) => ({ trigger, action, from, to, result })), [
+    { trigger: 'admin', action: 'redeploy', from: first, to: first, result: 'ok' },
     { trigger: 'admin', action: 'deploy', from: first, to: second, result: 'ok' },
     { trigger: 'admin', action: 'rollback', from: second, to: first, result: 'ok' },
     { trigger: 'admin', action: 'restart', from: first, to: first, result: 'ok' },
@@ -700,7 +773,7 @@ test('the handler runs every request waiting, one after another', { skip: LINUX_
 });
 
 test('a bad request is dropped, logged without its content, and its file removed; nothing runs', { skip: LINUX_ONLY }, () => {
-  const names = ['malformed', 'not-hex', 'upper-hex', 'extra-lines', 'blank-line', 'crlf', 'nul', 'long', 'project-deploy', 'folder'];
+  const names = ['malformed', 'not-hex', 'upper-hex', 'extra-lines', 'blank-line', 'crlf', 'nul', 'long', 'folder'];
   server.write('etc/cbvps/sites', `${names.join('\n')}\n`);
   const hash = 'a'.repeat(40);
   server.request('malformed', 'redeploy now\n');
@@ -711,7 +784,6 @@ test('a bad request is dropped, logged without its content, and its file removed
   server.request('crlf', 'restart\r\n');
   server.request('nul', 'restart\0\n');
   server.request('long', `rollback ${hash}${'0'.repeat(100)}\n`);
-  server.request('project-deploy', 'deploy\n');
   server.request('cbvps', 'redeploy\n');
   server.request('gamma', 'redeploy\n');
   server.request('Upper', 'redeploy\n');
@@ -726,7 +798,7 @@ test('a bad request is dropped, logged without its content, and its file removed
     assert.ok(!server.exists(`var/spool/cbvps-admin/${name}`), `${name} removed`);
   }
   assert.ok(server.exists('var/spool/cbvps-admin/.alpha.1234'), 'a dot-name is left alone');
-  assert.equal(run.stderr.match(/^Dropped the request file /gm)?.length, 13, run.stderr);
+  assert.equal(run.stderr.match(/^Dropped the request file /gm)?.length, 12, run.stderr);
   assert.match(run.stderr, /^Dropped the request file gamma: not a project in \/etc\/cbvps\/sites\.$/m);
   assert.match(run.stderr, /^Dropped the request file folder: not a regular file\.$/m);
   assert.match(run.stderr, /^Dropped the request file \?pper: /m, 'a name is printed only in the characters a name may have');

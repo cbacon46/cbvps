@@ -13,7 +13,7 @@ import { entryNumber } from './Status.js';
  * @typedef {import('./System.js').Health} Health
  * @typedef {import('./System.js').HostNumbers} HostNumbers
  * @typedef {import('./System.js').RunResult} RunResult
- * @typedef {{ project: ProjectStatus, service: ServiceState | null, health: Health | null }} ProjectView
+ * @typedef {{ project: ProjectStatus, service: ServiceState | null, health: Health | null, site: string | null }} ProjectView
  * @typedef {'redeploy' | 'restart' | 'rollback' | 'deploy'} Action
  */
 
@@ -262,10 +262,11 @@ function facts(view, now) {
   const snapshot = project.snapshot;
   /** @type {Array<[string, SafeHtml | string]>} */
   const rows = [];
+  if (view.site) rows.push(['Site', html`<a href="https://${view.site}/">${view.site}</a>`]);
   if (project.isServer) {
     rows.push(['Deploy timer', serviceText(view.service, now)]);
   } else if (snapshot?.parked) {
-    rows.push(['Parked', html`<span class="warn">since ${when(snapshot.parked, now)}: its service, timers, cron files and Caddy site are off the server, and the timer leaves it alone, until a redeploy</span>`]);
+    rows.push(['Parked', html`<span class="warn">since ${when(snapshot.parked, now)}: its service, timers, cron files and Caddy site are off the server, and the timer leaves it alone, until it is deployed again</span>`]);
   } else if (snapshot?.isStatic) {
     rows.push(['Service', html`<span class="muted">none: a static project, whose files Caddy serves</span>`]);
   } else {
@@ -284,7 +285,7 @@ function facts(view, now) {
         : ''}`]);
     if (!project.isServer) {
       rows.push(['Hold', snapshot.hold
-        ? html`<span class="warn">on hold at <code>${short(snapshot.hold)}</code>: automatic deploys are off until a redeploy</span>`
+        ? html`<span class="warn">on hold at <code>${short(snapshot.hold)}</code>: automatic deploys are off until a fetch and deploy</span>`
         : html`<span class="muted">none</span>`]);
     }
     rows.push(['Failed', snapshot.failed
@@ -419,14 +420,14 @@ function actionsSection(project, now) {
   // No restart for a static or parked project: neither has a service running.
   const noService = project.snapshot?.isStatic || project.snapshot?.parked;
   const buttons = project.isServer
-    ? html`<a class="button" href="${confirm('deploy')}">Deploy</a>`
-    : html`<a class="button" href="${confirm('redeploy')}">Redeploy</a>${noService ? '' : html` <a class="button" href="${confirm('restart')}">Restart</a>`}`;
+    ? html`<a class="button" href="${confirm('deploy')}">Fetch and deploy</a>`
+    : html`<a class="button" href="${confirm('deploy')}">Fetch and deploy</a> <a class="button" href="${confirm('redeploy')}">Redeploy current commit</a>${noService ? '' : html` <a class="button" href="${confirm('restart')}">Restart</a>`}`;
   return html`<section class="card">
       <h2>Actions</h2>
       ${busy ?? html`<p class="buttons">${buttons}</p>
       <p class="muted">${project.isServer
-        ? 'Deploys the newest master, then the projects as the timer does. No rollback: revert on master.'
-        : 'Each goes through a page saying what will run. Roll back from the list below.'}</p>`}
+        ? 'Fetches and deploys the newest master, then the projects as the timer does. No rollback: revert on master.'
+        : 'Fetch and deploy gets the newest commit of the branch from GitHub; redeploying stays on the commit it is on. Each goes through a page saying what will run. Roll back from the list below.'}</p>`}
     </section>`;
 }
 
@@ -452,7 +453,7 @@ function rollbackSection(project, choices, busy) {
   };
   return html`<section class="card">
       <h2>Roll back</h2>
-      <p class="muted">A rollback holds automatic deploys of ${project.name} at that commit until a redeploy.</p>
+      <p class="muted">A rollback holds automatic deploys of ${project.name} at that commit until a fetch and deploy.</p>
       <h3>From the history</h3>
       ${list('history')}
       <h3>The branch's last commits${project.snapshot?.branch ? html` (${project.snapshot.branch})` : ''}</h3>
@@ -568,17 +569,19 @@ export function confirmPage({ project, action, choice, now }) {
       snapshot?.updated ? html` (${formatTime(snapshot.updated)})` : ''}; if the branch has moved since, its newer head`
     : html`the newest commit of the branch, which the engine fetches first`;
   const sameCommit = newest && snapshot?.commit === newest.hash;
+  // A redeploy stays on its commit, so it checks nothing out.
+  const steps = STEPS.filter((step) => action !== 'redeploy' || step !== 'the checkout').join(', ');
   // What ends a deploy or a rollback: a static project has no service to restart (host.md H24).
   const ending = snapshot?.isStatic
-    ? html`It runs ${STEPS.join(', ')}. ${name} is static, so nothing is restarted: Caddy serves the files as soon as they are checked out. A failure puts ${name} back on the commit it was on.`
-    : html`It runs ${STEPS.join(', ')}, then restarts <code>${name}.service</code> and runs the health check. A failure before the restart puts ${name} back on the commit it was on and restarts nothing.`;
+    ? html`It runs ${steps}. ${name} is static, so nothing is restarted: Caddy serves the files as soon as they are checked out. A failure puts ${name} back on the commit it was on.`
+    : html`It runs ${steps}, then restarts <code>${name}.service</code> and runs the health check. A failure before the restart puts ${name} back on the commit it was on and restarts nothing.`;
   /** @type {{ title: string, command: string, button: string, body: SafeHtml }} */
   let page;
-  if (action === 'deploy') {
+  if (action === 'deploy' && project.isServer) {
     page = {
-      title: `Deploy the server repo?`,
+      title: `Fetch and deploy the server repo?`,
       command: 'deploy cbvps',
-      button: 'Deploy cbvps',
+      button: 'Fetch and deploy cbvps',
       body: html`<dl class="facts">
         <dt>From</dt><dd>${from}</dd>
         <dt>To</dt><dd>${newestText}</dd>
@@ -604,19 +607,32 @@ export function confirmPage({ project, action, choice, now }) {
       </dl>
       <p>${ending}</p>${snapshot?.parked ? html`
       <p class="warn">${name} is parked: this installs its files again and brings it back.</p>` : ''}
-      <p class="warn">It holds automatic deploys of ${name} at <code>${short(choice.hash)}</code> until a redeploy.</p>`,
+      <p class="warn">It holds automatic deploys of ${name} at <code>${short(choice.hash)}</code> until a fetch and deploy.</p>`,
+    };
+  } else if (action === 'redeploy') {
+    page = {
+      title: `Redeploy ${name} on its current commit?`,
+      command: `deploy ${name} --current`,
+      button: `Redeploy ${short(snapshot?.commit) || name}`,
+      body: html`<dl class="facts">
+        <dt>Commit</dt><dd>${from}</dd>
+      </dl>
+      <p>It fetches nothing from GitHub and stays on the commit that is checked out when it runs. ${ending}</p>${snapshot?.parked ? html`
+      <p class="warn">${name} is parked: this installs its files again and brings it back.</p>` : ''}${snapshot?.hold ? html`
+      <p class="warn">The hold at <code>${short(snapshot.hold)}</code> stays: automatic deploys of ${name} are still off.</p>` : html`
+      <p class="muted">There is no hold, so the timer still deploys the branch's next new commit.</p>`}`,
     };
   } else {
     page = {
-      title: `Redeploy ${name}?`,
+      title: `Fetch and deploy ${name}?`,
       command: `deploy ${name}`,
-      button: `Redeploy ${name}`,
+      button: `Fetch and deploy ${name}`,
       body: html`<dl class="facts">
         <dt>From</dt><dd>${from}</dd>
         <dt>To</dt><dd>${newestText}</dd>
       </dl>${sameCommit ? html`
-      <p class="muted">That is the commit already deployed: the same steps run again on it.</p>` : ''}
-      <p>${ending}</p>${snapshot?.parked ? html`
+      <p class="muted">That is the commit already deployed: unless the branch has moved, the same steps run again on it.</p>` : ''}
+      <p>It fetches <code>${snapshot?.branch ?? 'the branch'}</code> from GitHub first. ${ending}</p>${snapshot?.parked ? html`
       <p class="warn">${name} is parked: this installs its files again and brings it back.</p>` : ''}${
         snapshot?.hold ? html`
       <p class="warn">It releases the hold at <code>${short(snapshot.hold)}</code>: automatic deploys of ${name} start again.</p>` : ''}`,

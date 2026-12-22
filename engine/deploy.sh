@@ -4,6 +4,7 @@
 #   deploy                    list each project's commit, its hold and failed state, and its last deploy
 #   deploy <name>             deploy the newest commit of the project's BRANCH, and clear a hold
 #   deploy <name> <commit>    deploy that commit (a rollback), and hold automatic deploys of the project
+#   deploy <name> --current   deploy the commit that is checked out again: no fetch, and a hold stays (H18)
 #   deploy <name> --restart   restart the project's service and check its health (admin.md A10)
 #   deploy <name> --park      stop the project and take its files off the server, keeping its clone and data (H23)
 #   deploy <name> --remove    remove the project from the server, keeping a final copy of its data (H20; `remove-site`)
@@ -67,7 +68,7 @@ REQUEST=() WHY=
 # the server repo's deploy can replace this file while it runs.
 main() {
   if [[ -z $ROOT && $EUID -ne 0 ]]; then
-    echo "Run as root: deploy [name [commit | --restart | --park | --remove]]" >&2
+    echo "Run as root: deploy [name [commit | --current | --restart | --park | --remove]]" >&2
     exit 1
   fi
   set_trigger "${1:-}"
@@ -88,6 +89,7 @@ main() {
 usage() {
   echo "Usage: deploy                    list the projects" >&2
   echo "       deploy <name> [commit]    deploy a project, or roll it back to a commit" >&2
+  echo "       deploy <name> --current   deploy the commit that is checked out again, without fetching" >&2
   echo "       deploy <name> --restart   restart a project's service and check its health" >&2
   echo "       deploy <name> --park      stop a project and take its files off the server; deploy <name> brings it back" >&2
   echo "       deploy <name> --remove    remove a project from the server, keeping a final copy of its data" >&2
@@ -190,8 +192,8 @@ git_p() { as_account git -C "$DIR" "$@"; }
 # Fetches the project's repo, giving up after FETCH_TIMEOUT.
 fetch_p() { as_account timeout "$FETCH_TIMEOUT" git -C "$DIR" fetch --quiet origin; }
 
-# `deploy <name> [commit | --restart | --park | --remove]`: waits for the lock, then deploys, restarts, parks or
-# removes. A commit holds automatic deploys until a deploy with no commit (H18).
+# `deploy <name> [commit | --current | --restart | --park | --remove]`: waits for the lock, then deploys, restarts, parks
+# or removes. A commit holds automatic deploys until a deploy with no commit (H18).
 project_manual() {
   if [[ $# -gt 2 ]]; then usage; fi
   local name=$1 commit=${2:-}
@@ -206,12 +208,14 @@ project_manual() {
     remove_project "$name"
     return
   fi
-  if [[ $commit == -* && $commit != --restart && $commit != --park ]]; then usage; fi
+  if [[ $commit == -* && $commit != --current && $commit != --restart && $commit != --park ]]; then usage; fi
   take_lock
   if [[ $commit == --restart ]]; then
     restart_project "$name"
   elif [[ $commit == --park ]]; then
     park_project "$name"
+  elif [[ $commit == --current ]]; then
+    deploy_project "$name" current
   elif [[ -n $commit ]]; then
     deploy_project "$name" rollback "$commit"
   else
@@ -220,7 +224,8 @@ project_manual() {
 }
 
 # Deploys one project (host.md §4).
-#   $1 the name; $2 auto (the timer), manual (`deploy <name>`) or rollback (`deploy <name> <commit>`); $3 the commit
+#   $1 the name; $2 auto (the timer), manual (`deploy <name>`), current (`deploy <name> --current`) or rollback
+#   (`deploy <name> <commit>`); $3 the commit
 deploy_project() {
   set_project "$1"
   local mode=$2
@@ -236,10 +241,17 @@ deploy_project() {
     fetch_p 2>/dev/null || true
     return 0
   fi
-  if ! fetch_p; then refuse "Fetching from origin failed, or took longer than $FETCH_TIMEOUT seconds. Nothing changed."; fi
+  # Deploying the current commit again needs nothing from GitHub, so it works when GitHub can't be reached.
+  if [[ $mode != current ]] && ! fetch_p; then refuse "Fetching from origin failed, or took longer than $FETCH_TIMEOUT seconds. Nothing changed."; fi
   local previous target branch=
   previous=$(git_p rev-parse HEAD)
-  if [[ $mode == rollback ]]; then
+  if [[ $mode == current ]]; then
+    target=$previous
+    begin_action redeploy "$previous" "$target"
+    # The hold stays. The failed marker is this run's to update only when it names this commit: one naming a newer
+    # commit still keeps the timer from trying that one again.
+    if [[ $(marker "$STATE/failed") == "$target" ]]; then RECORD=$target; fi
+  elif [[ $mode == rollback ]]; then
     if ! target=$(git_p rev-parse --verify --quiet "$3^{commit}"); then refuse "There is no commit $3."; fi
     begin_action rollback "$previous" "$target"
     echo "$target" >"$STATE/hold"
@@ -278,7 +290,9 @@ deploy_project() {
   STEP=checkout
   say "2. Check out"
   PUT_BACK=$previous
-  if [[ -n $branch ]]; then
+  if [[ $mode == current ]]; then
+    say "   Staying on ${target:0:7} $(git_p log -1 --format=%s)"
+  elif [[ -n $branch ]]; then
     # Checked before leaving the current commit, so a failure here leaves the code where it was.
     if git_p rev-parse --verify --quiet "refs/heads/$branch" >/dev/null &&
       ! git_p merge-base --is-ancestor "$branch" "origin/$branch"; then
@@ -289,7 +303,7 @@ deploy_project() {
   else
     git_p checkout --quiet --detach "$target"
   fi
-  say "   ${previous:0:7} -> ${target:0:7} $(git_p log -1 --format=%s)"
+  if [[ $mode != current ]]; then say "   ${previous:0:7} -> ${target:0:7} $(git_p log -1 --format=%s)"; fi
 
   # 5–7. The hooks
   STEP=install
@@ -947,7 +961,7 @@ last_entry() {
 
 # Starts a deploy, rollback or restart of the project in NAME (or the server repo): from here the exit trap writes its
 # history line, and the running marker says it is under way (admin.md §3.1).
-#   $1 deploy, rollback, restart or park; $2 the commit it starts from; $3 the commit it deploys
+#   $1 deploy, redeploy, rollback, restart or park; $2 the commit it starts from; $3 the commit it deploys
 begin_action() {
   ACTION=$1 FROM=$2 TO=$3 STEP=check
   START_EPOCH=$(date +%s)
@@ -1127,8 +1141,10 @@ read_request() {
   local rollback='^rollback ([0-9a-f]{40})$'
   if [[ $name == "$SERVER_NAME" ]]; then
     if [[ $line == deploy ]]; then REQUEST=("$SERVER_NAME"); fi
-  elif [[ $line == redeploy ]]; then
+  elif [[ $line == deploy ]]; then
     REQUEST=("$name")
+  elif [[ $line == redeploy ]]; then
+    REQUEST=("$name" --current)
   elif [[ $line == restart ]]; then
     REQUEST=("$name" --restart)
   elif [[ $line =~ $rollback ]]; then

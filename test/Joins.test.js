@@ -59,7 +59,9 @@ function send(port, path, body) {
     headers['Content-Type'] = 'application/x-www-form-urlencoded';
   }
   return new Promise((resolve, reject) => {
-    const outgoing = request({ host: '127.0.0.1', port, path, method: body === undefined ? 'GET' : 'POST', headers }, (response) => {
+    // A connection of its own: running the engine blocks this process, long enough on a slow machine for the server to
+    // close one kept open since the last request.
+    const outgoing = request({ host: '127.0.0.1', port, path, agent: false, method: body === undefined ? 'GET' : 'POST', headers }, (response) => {
       let text = '';
       response.setEncoding('utf8');
       response.on('data', (chunk) => { text += chunk; });
@@ -129,7 +131,8 @@ test('a request file the admin writes is accepted by the engine\'s request handl
   const actions = [
     { body: 'action=restart', name: 'alpha', expect: { action: 'restart', result: 'ok' } },
     { body: `action=rollback&commit=${first}`, name: 'alpha', expect: { action: 'rollback', result: 'ok', to: first } },
-    { body: 'action=redeploy', name: 'alpha', expect: { action: 'deploy', result: 'ok' } },
+    { body: 'action=redeploy', name: 'alpha', expect: { action: 'redeploy', result: 'ok', to: first } },
+    { body: 'action=deploy', name: 'alpha', expect: { action: 'deploy', result: 'ok' } },
     { body: 'action=deploy', name: 'cbvps', expect: { action: 'deploy', result: 'ok' } },
   ];
   server.commit('cbvps', { 'README.md': 'v2\n' });
@@ -151,5 +154,5 @@ test('a request file the admin writes is accepted by the engine\'s request handl
     assert.equal(last?.result, expect.result, run.output);
     if (expect.to) assert.equal(last?.to, expect.to);
   }
-  assert.equal(server.head('alpha'), server.git(server.at('srv/alpha'), 'rev-parse', 'origin/master'), 'the redeploy released the hold');
+  assert.equal(server.head('alpha'), server.git(server.at('srv/alpha'), 'rev-parse', 'origin/master'), 'fetching and deploying released the hold');
 });

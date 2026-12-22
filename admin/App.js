@@ -38,12 +38,29 @@ export const HEADERS = {
 const ALLOWED_HOST = /^(?:localhost|127\.0\.0\.1)(?::\d{1,5})?$/;
 const MAX_BODY = 4096;
 const ACTIONS = {
-  project: ['redeploy', 'restart', 'rollback'],
+  project: ['deploy', 'redeploy', 'restart', 'rollback'],
   server: ['deploy'],
 };
 const STYLESHEET = fileURLToPath(new URL('./css/Admin.css', import.meta.url));
 // The landing page's icon, from the same clone.
 const FAVICON = fileURLToPath(new URL('../public/Favicon.svg', import.meta.url));
+// The server's own values (host.md H11), from the same clone.
+const HOST_CONF = fileURLToPath(new URL('../host/host.conf', import.meta.url));
+
+/**
+ * Where a project's site is (A8): its subdomain of DOMAIN in host.conf (host.md H2), or the domain itself for the
+ * server repo's landing page. Null when there is nothing to open: not deployed yet, parked, or no usable DOMAIN.
+ * @param {import('./Status.js').ProjectStatus} project
+ * @returns {Promise<string | null>} a host name
+ */
+async function siteHost(project) {
+  if (!project.snapshot || project.snapshot.parked) return null;
+  // Read each time: a deploy that changes only host.conf doesn't restart this service.
+  const conf = await readFile(HOST_CONF, 'utf8').catch(() => '');
+  const domain = /^DOMAIN=([a-z0-9.-]+)\r?$/m.exec(conf)?.[1];
+  if (!domain) return null;
+  return project.isServer ? domain : `${project.name}.${domain}`;
+}
 
 /**
  * @param {Response} response
@@ -116,7 +133,7 @@ export function createHandler(options = {}) {
   const now = options.now ?? Date.now;
 
   /**
-   * A project's files, plus its service state and health, live.
+   * A project's files, plus its service state and health, live, and where its site is.
    * @param {string} name already checked
    * @returns {Promise<ProjectView>}
    */
@@ -126,13 +143,14 @@ export function createHandler(options = {}) {
     const snapshot = project.snapshot;
     // A static project has no service, and a parked one's is off the server: neither is asked about.
     const noService = !project.isServer && (snapshot?.isStatic || snapshot?.parked);
-    const [service, healthResult] = await Promise.all([
+    const [service, healthResult, site] = await Promise.all([
       noService ? Promise.resolve(null) : serviceState(run, unit),
       !noService && !project.isServer && snapshot?.port && snapshot.healthPath
         ? health(snapshot.port, snapshot.healthPath)
         : Promise.resolve(null),
+      siteHost(project),
     ]);
-    return { project, service, health: healthResult };
+    return { project, service, health: healthResult, site };
   }
 
   /** @param {Response} response */

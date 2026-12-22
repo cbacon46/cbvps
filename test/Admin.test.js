@@ -309,7 +309,7 @@ test('every project state renders, in the overview and on its page', async (t) =
   assert.match(running, /A deploy is running<\/strong>, started by timer/);
   const server = (await send(port, '/project/cbvps')).body;
   assert.match(server, /confirm\?action=deploy/);
-  assert.doesNotMatch(server, /action=(redeploy|restart|rollback)/, 'the server repo has Deploy only (A9, A13)');
+  assert.doesNotMatch(server, /action=(redeploy|restart|rollback)/, 'the server repo has Fetch and deploy only (A9, A13)');
 });
 
 test('the history links each entry to its deploy log, except one run by hand, which says so', async (t) => {
@@ -419,10 +419,21 @@ test('the confirm pages say exactly what will run (A16)', async (t) => {
   const root = makeRoot(t);
   writeFixture(root);
   const { port } = await serve(t, root);
+  const deploy = (await send(port, '/project/alpha/confirm?action=deploy')).body;
+  assert.match(deploy, /<code>deploy alpha<\/code>/);
+  assert.match(deploy, /<dt>From<\/dt><dd><code>[0-9a-f]{7}<\/code> Second commit/);
+  assert.match(deploy, /<dt>To<\/dt><dd><code>[0-9a-f]{7}<\/code> Third commit/);
+  for (const step of ['backup', 'install', 'test', 'migrate', 'restart']) assert.match(deploy, new RegExp(step));
+  assert.match(deploy, /It fetches <code>master<\/code> from GitHub first/);
+  assert.match(deploy, /<input type="hidden" name="action" value="deploy">/);
+
   const redeploy = (await send(port, '/project/alpha/confirm?action=redeploy')).body;
-  assert.match(redeploy, /<code>deploy alpha<\/code>/);
-  assert.match(redeploy, /<dt>From<\/dt><dd><code>[0-9a-f]{7}<\/code> Second commit/);
-  assert.match(redeploy, /<dt>To<\/dt><dd><code>[0-9a-f]{7}<\/code> Third commit/);
+  assert.match(redeploy, /<code>deploy alpha --current<\/code>/);
+  assert.match(redeploy, /<dt>Commit<\/dt><dd><code>[0-9a-f]{7}<\/code> Second commit/);
+  assert.doesNotMatch(redeploy, /Third commit/, 'the newest commit has no part in it');
+  assert.match(redeploy, /It fetches nothing from GitHub/);
+  assert.doesNotMatch(redeploy, /the checkout/);
+  assert.match(deploy, /the checkout/);
   for (const step of ['backup', 'install', 'test', 'migrate', 'restart']) assert.match(redeploy, new RegExp(step));
   assert.match(redeploy, /<input type="hidden" name="action" value="redeploy">/);
 
@@ -443,7 +454,6 @@ test('the confirm pages say exactly what will run (A16)', async (t) => {
     '/project/cbvps/confirm?action=redeploy',
     '/project/cbvps/confirm?action=restart',
     `/project/cbvps/confirm?action=rollback&commit=${fakeHash('cbvps')}`,
-    '/project/alpha/confirm?action=deploy',
     '/project/alpha/confirm?action=stop',
     '/project/alpha/confirm',
     `/project/alpha/confirm?action=rollback&commit=${fakeHash('elsewhere')}`,
@@ -469,6 +479,7 @@ test('a request file has exactly the contract\'s name and content', async (t) =>
   writeFixture(root);
   const { port } = await serve(t, root);
   const cases = [
+    { name: 'alpha', form: { action: 'deploy' }, content: 'deploy\n' },
     { name: 'alpha', form: { action: 'redeploy' }, content: 'redeploy\n' },
     { name: 'alpha', form: { action: 'restart' }, content: 'restart\n' },
     { name: 'alpha', form: { action: 'rollback', commit: ALPHA[3] }, content: `rollback ${ALPHA[3]}\n` },
@@ -490,7 +501,6 @@ test('an action that isn\'t the project\'s, or a commit not in its list, writes 
   writeFixture(root);
   const { port } = await serve(t, root);
   const bad = [
-    ['alpha', { action: 'deploy' }],
     ['alpha', { action: 'stop' }],
     ['alpha', { action: 'rollback' }],
     ['alpha', { action: 'rollback', commit: fakeHash('not in the list') }],
@@ -685,6 +695,7 @@ test('a static project shows no service and has no restart (host.md H24)', async
   const page = (await send(port, '/project/alpha')).body;
   assert.match(page, /<span class="badge badge-ok">static<\/span>/);
   assert.match(page, /none: a static project, whose files Caddy serves/);
+  assert.match(page, /confirm\?action=deploy/);
   assert.match(page, /confirm\?action=redeploy/);
   assert.doesNotMatch(page, /confirm\?action=restart/);
   assert.ok(!calls.some((call) => call.args.includes('alpha.service')), 'systemd isn\'t asked about a service it doesn\'t have');
@@ -694,7 +705,40 @@ test('a static project shows no service and has no restart (host.md H24)', async
   assert.match(redeploy, /alpha is static, so nothing is restarted/);
 });
 
-test('a parked project says so, lists the park in its history, and a redeploy brings it back (host.md H23)', async (t) => {
+test('each card and project page links to the site, but not for a project that is parked or not deployed yet (A8)', async (t) => {
+  const root = makeRoot(t);
+  writeFixture(root);
+  const { port } = await serve(t, root);
+  const domain = /^DOMAIN=(\S+)$/m.exec(readFileSync(new URL('../host/host.conf', import.meta.url), 'utf8'))?.[1];
+  assert.ok(domain);
+  const alpha = `<a href="https://alpha.${domain}/">alpha.${domain}</a>`;
+  const landing = `<a href="https://${domain}/">${domain}</a>`;
+  const overview = (await send(port, '/')).body;
+  assert.ok(overview.includes(alpha), overview);
+  assert.ok(overview.includes(landing), 'the server repo links the landing page');
+  assert.ok(!overview.includes('https://beta.'), 'beta has no status yet');
+  assert.ok((await send(port, '/project/alpha')).body.includes(alpha));
+  assert.ok((await send(port, '/project/cbvps')).body.includes(landing));
+
+  const file = join(root, '/var/lib/cbvps/status/alpha/snapshot');
+  writeFileSync(file, `${readFileSync(file, 'utf8')}PARKED=2026-12-19T11:00:00Z\n`);
+  assert.ok(!(await send(port, '/')).body.includes('https://alpha.'), 'a parked project has no site');
+  assert.ok(!(await send(port, '/project/alpha')).body.includes('https://alpha.'));
+});
+
+test('on hold, fetching and deploying says it releases the hold, and redeploying the current commit says it stays', async (t) => {
+  const root = makeRoot(t);
+  writeFixture(root);
+  const file = join(root, '/var/lib/cbvps/status/alpha/snapshot');
+  writeFileSync(file, readFileSync(file, 'utf8').replace(/^HOLD=.*$/m, `HOLD=${ALPHA[1]}`));
+  const { port } = await serve(t, root);
+  assert.match((await send(port, '/project/alpha/confirm?action=deploy')).body, /It releases the hold at/);
+  const redeploy = (await send(port, '/project/alpha/confirm?action=redeploy')).body;
+  assert.match(redeploy, /The hold at <code>[0-9a-f]{7}<\/code> stays/);
+  assert.doesNotMatch(redeploy, /releases the hold/);
+});
+
+test('a parked project says so, lists the park in its history, and either deploy brings it back (host.md H23)', async (t) => {
   const root = makeRoot(t);
   writeFixture(root);
   const folder = join(root, '/var/lib/cbvps/status/alpha');
@@ -710,5 +754,8 @@ test('a parked project says so, lists the park in its history, and a redeploy br
   assert.match(page, /<td>park<\/td>/);
   assert.doesNotMatch(page, /confirm\?action=restart/);
   assert.equal((await send(port, '/project/alpha/confirm?action=restart')).status, 400);
-  assert.match((await send(port, '/project/alpha/confirm?action=redeploy')).body, /alpha is parked: this installs its files again and brings it back/);
+  for (const action of ['deploy', 'redeploy']) {
+    assert.match((await send(port, `/project/alpha/confirm?action=${action}`)).body,
+      /alpha is parked: this installs its files again and brings it back/, action);
+  }
 });

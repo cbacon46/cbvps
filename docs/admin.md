@@ -1,6 +1,6 @@
 # The Admin Page: Design and Build Plan
 
-**Status:** v1.1 (static and parked projects: A8, A9, §3.1, §3.2, with host.md H23 and H24; v1.0: built: all four of §5's pieces in one pull request; §3 now records the details the build settled) · **Updated:** 2026-12-19
+**Status:** v1.2 (A9: **Fetch and deploy** and **Redeploy current commit** in place of the one **Redeploy**; A8: a link to each site; v1.1: static and parked projects: A8, A9, §3.1, §3.2, with host.md H23 and H24; v1.0: built: all four of §5's pieces in one pull request; §3 now records the details the build settled) · **Updated:** 2026-12-19
 **Related:** [host.md](host.md) (the server and the engine, H1–H27) · [plan.md](plan.md) (the landing page, C1–C10)
 
 One private page for the whole server: what is deployed, how each deploy went, whether each project is up, its logs, and buttons to redeploy, restart or roll back. It is reached through an SSH tunnel only and is never on the internet.
@@ -10,22 +10,22 @@ One private page for the whole server: what is deployed, how each deploy went, w
 ## 1. Decisions
 | # | Decision |
 |---|---|
-| A1 | **Purpose:** mostly informational. Per project: the deployed commit, the last deploys and their results, whether the service is up and healthy, and its logs. Plus four actions (A9). The server repo itself is a row too (A13) |
+| A1 | **Purpose:** mostly informational. Per project: the deployed commit, the last deploys and their results, whether the service is up and healthy, and its logs. Plus five actions (A9). The server repo itself is a row too (A13) |
 | A2 | **Private, by SSH tunnel:** the admin has no Caddy site, no subdomain, no DNS record and no link on the landing page. It listens on a Unix socket, `/run/cbvps-admin/admin.sock`, that only the `cbvps-admin` group can open; `cbvps-setup` adds the admin account (`ADMIN_USER`) to that group. Not a TCP port: every project's app could reach a port on `127.0.0.1`, so a compromised app could press the buttons or read another project's logs. The firewall (H4) is unchanged. Reaching it: §4 |
 | A3 | **A Node service:** `cbvps-admin.service`, Node built-ins only, no packages, run in place from `/srv/cbvps/admin` (root-owned, so the service can't change its own code). The server's first long-running process of its own. C2 (static, no Node process) still holds for the landing page |
 | A4 | **No privilege in the web process:** it runs as the system account `cbvps-admin` (no password, no shell, no sign-in; a member of `systemd-journal` so it can read logs), locked down in its unit (suggested: `NoNewPrivileges`, `ProtectSystem=strict`, `PrivateTmp`, write access to the spool folder only). It has no `sudo` rule. It can't read a project's clone, state or env file |
 | A5 | **Actions go through request files:** to act, the admin writes one small file into `/var/spool/cbvps-admin/`. A root path unit (`cbvps-admin-run.path`) starts `cbvps-admin-run.service`, which runs the engine's request handler: it validates each request and runs the engine. Format and checks: §3.3 |
 | A6 | **The engine writes what the page reads:** for each project and the server repo, a root-owned, world-readable folder `/var/lib/cbvps/status/<name>/` holding a snapshot, the deploy history and a `running` marker (§3.1, §3.2). The admin reads only these files; it asks systemd for service state, runs the health check and reads host numbers itself, live on each page load |
 | A7 | **History:** the engine appends one line per deploy, rollback or restart, whoever started it (the timer, a person, the admin), and keeps the last 20 per project. A timer pass that finds nothing to deploy writes nothing. The full output stays in the journal |
-| A8 | **Status shown:** per project: service state and since when, the live health check, the deployed commit (hash, subject, date), the branch, how many commits are waiting, the `hold` and `failed` markers, and whether a deploy is queued or running. A static project shows that it has no service, in place of the service state and health check, and a parked project shows since when it is parked. One host section: disk, memory, load, uptime, whether a reboot is pending, and when the deploy timer last ran |
-| A9 | **Actions:** per project, **Redeploy** (`deploy <name>`: the full run, and it releases a hold), **Restart** (A10) and **Roll back** to a chosen commit (`deploy <name> <commit>`, which sets a hold). For the server repo, **Deploy** (`deploy cbvps`) only. A static project (host.md H24) and a parked one (H23) have no **Restart**, having no service running; **Redeploy** brings a parked project back. Nothing else: no stop or disable, no parking, no env editing, no `add-site`, no retiring, nothing on the host |
+| A8 | **Status shown:** per project: a link to its site (`<name>.<DOMAIN>`, from `host/host.conf`, host.md H2; the landing page for the server repo; none for a project that is parked or not deployed yet), service state and since when, the live health check, the deployed commit (hash, subject, date), the branch, how many commits are waiting, the `hold` and `failed` markers, and whether a deploy is queued or running. A static project shows that it has no service, in place of the service state and health check, and a parked project shows since when it is parked. One host section: disk, memory, load, uptime, whether a reboot is pending, and when the deploy timer last ran |
+| A9 | **Actions:** per project, **Fetch and deploy** (`deploy <name>`: fetches the branch and runs the full deploy on its newest commit, and releases a hold), **Redeploy current commit** (`deploy <name> --current`: the same full run on the commit that is checked out, with no fetch; a hold stays), **Restart** (A10) and **Roll back** to a chosen commit (`deploy <name> <commit>`, which sets a hold). For the server repo, **Fetch and deploy** (`deploy cbvps`) only. A static project (host.md H24) and a parked one (H23) have no **Restart**, having no service running; either deploy brings a parked project back. (Was: one **Redeploy**, which fetched, though its name said otherwise.) Nothing else: no stop or disable, no parking, no env editing, no `add-site`, no retiring, nothing on the host |
 | A10 | **Restart:** a new engine command, `deploy <name> --restart`: waits for the deploy lock, restarts `<name>.service` only (not the project's other units), runs the same health check, and writes a `restart` line to the history. No hooks, no checkout, no marker changes |
 | A11 | **The branch is shown, never changed.** It stays in the project's `deploy/site.conf` (H13). Changing it from the page was considered and dropped |
 | A12 | **One request per project at a time:** a request waits for the deploy lock, as `deploy` by hand does. While a project has a request queued or a deploy running, the page shows that in place of its buttons, and a second request is refused |
 | A13 | **The server repo is the first row:** its commit, its `failed` marker, its own history, and the `cbvps-deploy` log. No restart and no rollback: H18 says to revert on `master` |
 | A14 | **No script in the browser:** server-rendered HTML and plain forms, with the landing page's headers (C6: `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'`, `nosniff`, `Referrer-Policy: same-origin`) plus `Cache-Control: no-store`. No `<script>`, `<style>`, `style=` or `on*=`. A page showing a queued or running deploy reloads itself with `<meta http-equiv="refresh">` every few seconds until it finishes |
 | A15 | **Request checks:** every request's `Host` must be `localhost` or `127.0.0.1` (any port), which stops DNS rebinding. Actions are `POST` only, and the `Origin` header must be present and match the `Host`, which stops another site posting through an open tunnel. Anything else gets a 403 and changes nothing. Everything from a repo or a log (commit subjects, log lines) is HTML-escaped |
-| A16 | **Confirm pages:** every action goes through a page saying exactly what will run (for a redeploy: from which commit to which, and that backup, install, test, migrate and restart run), with one button that posts it. Restart too |
+| A16 | **Confirm pages:** every action goes through a page saying exactly what will run (for a deploy: from which commit to which, or for a redeploy which commit it stays on, and that backup, install, test, migrate and restart run), with one button that posts it. Restart too |
 | A17 | **Rollback picks from a list:** the project's history entries and the branch's last 20 commits, each with its subject. No typed hash |
 | A18 | **Logs:** for each project, every unit the engine installed for it (the main service by default), as the last 100, 500 or 2000 lines with a refresh; no live tail, no search, no Caddy logs (access logs are off, H7). Each history entry links to the deploy journal for the time it ran (§3.4). The journal keeps 30 days (H6) |
 | A19 | **No alerts:** the page shows a failure when it is opened; nothing emails or pings. A later alert would read the history |
@@ -85,8 +85,8 @@ Times the engine writes (`UPDATED`, `running`, the history) are UTC, `2026-12-19
 <ISO start time, UTC>  <trigger>  <action>  <from>  <to>  <result>  <step>  <seconds>
 ```
 - **trigger:** `timer`, `hand` (`deploy` in a terminal) or `admin` (a request file). The engine decides it, not the units: `--auto` is `timer`, `--requests` is `admin`, anything else `hand`; it passes it to the processes it starts in `CBVPS_TRIGGER`
-- **action:** `deploy`, `rollback`, `restart` or `park` (host.md H23; from and to are the same, as for a restart)
-- **from, to:** full commit hashes; the same for a restart
+- **action:** `deploy`, `redeploy` (`--current`), `rollback`, `restart` or `park` (host.md H23); from and to are the same for a redeploy, a restart and a park
+- **from, to:** full commit hashes
 - **result:** `ok` or `failed`
 - **step:** empty on `ok`; otherwise where it stopped: `check`, `backup`, `checkout`, `install`, `test`, `migrate`, `files`, `restart` or `health` (host.md §4's steps). For the server repo: `test` or `files`
 - **seconds:** how long it took
@@ -96,10 +96,10 @@ The history lives here, not in `/var/lib/<name>/deploy/` beside `hold` and `fail
 ### 3.3 Request files
 `/var/spool/cbvps-admin/<name>`: the folder is owned by `cbvps-admin`, mode `700`, and `cbvps-setup` makes it. The file is named for the project (or `cbvps`), which is what makes it one request per project (A12): the admin creates it exclusively and treats "already exists" as "already queued". It writes the line to `.<name>.<random>` first, then links that to `<name>` (`EEXIST` is "already queued") and removes the temporary name, so a request appears whole and at once. Names starting with a dot start nothing (`cbvps-admin-run.path` watches `/var/spool/cbvps-admin/[a-z]*`) and the handler leaves them alone. One line, ending in a newline, and nothing else:
 ```
-redeploy
+deploy                     fetch and deploy; the only one the file named cbvps may hold
+redeploy                   the current commit again (--current)
 restart
 rollback <40 hex>
-deploy                     only in the file named cbvps
 ```
 The handler is a new engine mode, `deploy.sh --requests` (host.md H21), started as root by `cbvps-admin-run.service`. The folder is writable by an unprivileged account, so the handler trusts nothing in it. For each entry it:
 1. Skips anything that isn't a regular file owned by `cbvps-admin` (never following a symlink), whose name is `cbvps` or a name in `/etc/cbvps/sites`
