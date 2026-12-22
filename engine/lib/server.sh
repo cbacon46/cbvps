@@ -163,7 +163,10 @@ server_step() {
     remove_path "$SERVER_STATE/version"
   fi
   local old
-  for old in failed offered hold; do
+  local -a over=(failed offered hold)
+  # Setup installs what is there already: a version gone back to by hand stays held.
+  if [[ $mode == install ]]; then over=(failed); fi
+  for old in "${over[@]}"; do
     if [[ -f $SERVER_STATE/$old ]]; then remove_path "$SERVER_STATE/$old"; fi
   done
   # A version asked for by hand stays until `deploy cbvps` runs without one, as a project's rollback does (H18).

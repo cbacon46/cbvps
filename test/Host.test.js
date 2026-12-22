@@ -11,12 +11,16 @@ import { fileURLToPath } from 'node:url';
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 /** @param {string} path relative to the repo */
 const read = (path) => readFileSync(join(ROOT, path), 'utf8');
+const ENGINE_FILES = [...read('engine/files').matchAll(/^(\S+) \S+ \d+$/gm)].map((match) => match[1]);
 
-test('host.conf sets the admin user, the landing page domain and the certificate email, and nothing else (H11)', () => {
-  const conf = read('host/host.conf');
-  const lines = conf.split('\n').filter((line) => line && !line.startsWith('#'));
-  const keys = lines.map((line) => /^([A-Z_]+)=(\S+)$/.exec(line)?.[1]);
-  assert.deepEqual(keys, ['ADMIN_USER', 'DOMAIN', 'CERT_EMAIL']);
+test('the example config names every setting the engine reads, and no real server (H38)', () => {
+  const example = read('host/host.conf.example');
+  const named = [...example.matchAll(/^(?:# )?([A-Z_]+)=/gm)].map((match) => match[1]);
+  const keys = /^HOST_KEYS=\((.*)\)$/m.exec(read('engine/lib/common.sh'))?.[1].split(' ');
+  assert.deepEqual([...new Set(named)].sort(), keys?.sort());
+  for (const file of ['host/host.conf.example', 'host/cbvps-setup', 'servers.conf.example', ...ENGINE_FILES]) {
+    assert.doesNotMatch(read(file), /cbvps\.tech|@gmail/, file);
+  }
 });
 
 test('logs are kept 30 days, for the whole host (H6)', () => {
@@ -190,35 +194,23 @@ test('the admin and monitor units are installed after the deploy units (H12)', (
   }
 });
 
-test('cbvps-setup makes the admin account, its group, and the spool folder (H11, admin.md A2–A5)', () => {
-  const setup = read('host/cbvps-setup');
-  assert.match(setup, /^ADMIN_ACCOUNT=cbvps-admin$/m);
-  assert.match(setup, /^SPOOL=\/var\/spool\/cbvps-admin$/m);
-  assert.match(setup, /groupadd --system "\$ADMIN_ACCOUNT"/);
-  // A system account with no home, no shell and so no sign-in; useradd leaves its password locked.
-  const useradd = /useradd --system (.*\\\n)?.*"\$ADMIN_ACCOUNT"/.exec(setup)?.[0] ?? '';
-  assert.match(useradd, /--gid "\$ADMIN_ACCOUNT"/);
-  assert.match(useradd, /--no-create-home/);
-  assert.match(useradd, /--shell \/usr\/sbin\/nologin/);
-  assert.doesNotMatch(setup, /chpasswd|passwd -u|usermod -p/);
-  assert.match(setup, /usermod -aG systemd-journal "\$ADMIN_ACCOUNT"/, 'it reads logs');
-  assert.match(setup, /usermod -aG "\$ADMIN_ACCOUNT" "\$ADMIN_USER"/, 'the admin reaches the socket');
-  assert.match(setup, /Sign out and in once/);
-  assert.match(setup, /install -d -o "\$ADMIN_ACCOUNT" -g "\$ADMIN_ACCOUNT" -m 700 "\$SPOOL"/);
-  assert.match(setup, /chown "\$ADMIN_ACCOUNT:\$ADMIN_ACCOUNT" "\$SPOOL"/, 'a drifted owner is put back');
-  assert.match(setup, /chmod 700 "\$SPOOL"/, 'a drifted mode is put back');
+test('cbvps-setup checks everything before it changes anything, and makes the accounts before the engine (H11)', () => {
+  const main = /^main\(\) \{\n([\s\S]*?)^\}/m.exec(read('host/cbvps-setup'))?.[1] ?? '';
+  const steps = main.split('\n').map((line) => line.trim());
+  const at = (/** @type {string} */ start) => {
+    const index = steps.findIndex((step) => step.startsWith(start));
+    assert.ok(index >= 0, start);
+    return index;
+  };
+  const order = ['preflight', 'if [[ -n $CHECK_ONLY', 'save_config', 'admin_user', 'packages', 'ssh_sign_in', 'firewall', 'own_accounts', 'own_folders',
+    'echo "$SETUP_VERSION"', 'bash "$REPO/engine/deploy.sh"', 'bash "$ENGINE" --self-check', 'what_is_left'].map(at);
+  assert.deepEqual(order, [...order].sort((a, b) => a - b));
 });
 
-test('cbvps-setup turns the admin page on after the first deploy (A21)', () => {
+test('Caddy is never in the group that opens the tunnel\'s socket (admin.md A23)', () => {
   const setup = read('host/cbvps-setup');
-  const main = /^main\(\) \{\n([\s\S]*?)^\}/m.exec(setup)?.[1] ?? '';
-  const steps = main.split('\n').map((line) => line.trim());
-  const at = (/** @type {string} */ step) => steps.indexOf(step);
-  assert.ok(at('admin_account') >= 0 && at('admin_account') < at('first_deploy'), 'the account exists before the deploy');
-  assert.ok(at('admin_units') > at('first_deploy'), 'the units are installed before they are turned on');
-  assert.match(setup, /^ADMIN_UNITS=\(cbvps-admin\.service cbvps-admin-run\.path\)$/m);
-  assert.match(setup, /systemctl daemon-reload/);
-  assert.match(setup, /systemctl enable --now --quiet "\$unit"/);
+  assert.deepEqual([...setup.matchAll(/join_group caddy (\S+)/g)].map((match) => match[1]), ['"$WEB_GROUP"']);
+  assert.match(setup, /^WEB_GROUP=cbvps-web$/m);
 });
 
 test('the manifest installs every server file in host/ and engine/, as it is (H12)', () => {
@@ -226,8 +218,8 @@ test('the manifest installs every server file in host/ and engine/, as it is (H1
   const sources = [...manifest.matchAll(/^(\S+) (\S+) (\d+)$/gm)].map((match) => match[1]);
   const inRepo = ['host', 'engine', 'engine/lib'].flatMap((dir) => readdirSync(join(ROOT, dir), { withFileTypes: true })
     .filter((entry) => entry.isFile()).map((entry) => `${dir}/${entry.name}`));
-  // host.conf is read, not installed; the manifest is this list.
-  const expected = inRepo.filter((file) => !['host/host.conf', 'engine/files'].includes(file)).sort();
+  // The example is for the owner; the manifest is this list.
+  const expected = inRepo.filter((file) => !['host/host.conf.example', 'engine/files'].includes(file)).sort();
   assert.deepEqual([...sources].sort(), expected);
   for (const [, , destination, mode] of manifest.matchAll(/^(\S+) (\S+) (\d+)$/gm)) {
     assert.doesNotMatch(destination, /^\//, `${destination} is relative to the server's root`);

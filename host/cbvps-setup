@@ -1,66 +1,194 @@
 #!/usr/bin/env bash
-# cbvps-setup (host.md H11): sets up a fresh Ubuntu 24.04 VPS, and is safe to run again; it says what it changes.
-# Always run by hand, never by the automatic deploy. The server repo's deploy installs it as /usr/local/bin/cbvps-setup.
-#   First time: sudo git clone https://github.com/cbacon46/cbvps.git /srv/cbvps && sudo /srv/cbvps/host/cbvps-setup
-#   Later:      sudo cbvps-setup
-# SSH key-only sign-in (H3), ufw (H4), fail2ban, unattended-upgrades and NodeSource Node (H5), Caddy, the admin page's
-# account, group and spool folder (H11, docs/admin.md A2–A5), the server repo's first deploy, which installs the
-# Caddyfile, the engine, the timer and the admin page's units (H12), and then turning the admin page on. Values for this
-# server come from host/host.conf.
+# cbvps-setup (docs/host.md H11): sets up a fresh Ubuntu 24.04 server, and is safe to run again; it says what it changes.
+# Always run by hand, never by the automatic deploy. The first time, install.sh runs it (docs/install.md).
+#   cbvps-setup                  set up, or bring up to date, from /etc/cbvps/host.conf
+#   cbvps-setup --config <file>  the same, after copying <file> there
+#   cbvps-setup --check          only say what stands in the way; change nothing
+# It checks everything before it changes anything. What it does, in order: the admin account; packages; key-only SSH
+# (H3); the firewall (H4); updates (H5); Node, Caddy and restic; cbvps's own accounts and folders; and then the engine,
+# which installs and turns on the rest (H12).
 set -euo pipefail
 
 REPO=/srv/cbvps
-# The admin page (docs/admin.md): its account and group, the folder it writes requests to, and its units.
-ADMIN_ACCOUNT=cbvps-admin
-SPOOL=/var/spool/cbvps-admin
-ADMIN_UNITS=(cbvps-admin.service cbvps-admin-run.path)
-# The Node LTS line (H5). Raising it is a deliberate change: every project's engines.node must allow it.
+# The Node LTS line (H5). Raising it is a deliberate change.
 NODE_MAJOR=26
+# The first Caddy with basic_auth and unix//; Ubuntu's own is older.
+CADDY_MIN=2.8
+MONITOR_ACCOUNT=cbvps-monitor
+WEB_GROUP=cbvps-web
+FROM= CHECK_ONLY= PROBLEMS=0 MADE_ADMIN= SSH_PORTS=
 
 main() {
+  while [[ $# -gt 0 ]]; do
+    case $1 in
+      --config) FROM=${2:?--config needs a file}; shift 2 ;;
+      --check) CHECK_ONLY=1; shift ;;
+      *)
+        echo 'Usage: cbvps-setup [--config <file>] [--check]' >&2
+        exit 1
+        ;;
+    esac
+  done
   if [[ $EUID -ne 0 ]]; then
-    echo "Run as root: sudo cbvps-setup" >&2
+    echo 'Run as root: sudo cbvps-setup' >&2
     exit 1
   fi
-  if [[ ! -f $REPO/host/host.conf ]]; then
-    echo "Clone the server repo first: sudo git clone https://github.com/cbacon46/cbvps.git $REPO" >&2
+  if [[ ! -f $REPO/engine/lib/common.sh ]]; then
+    echo "There is no copy of cbvps in $REPO (docs/install.md)." >&2
     exit 1
   fi
-  ADMIN_USER=$(conf ADMIN_USER)
-  CERT_EMAIL=$(conf CERT_EMAIL)
-  DOMAIN=$(conf DOMAIN)
-  echo "Setting up for $ADMIN_USER, $DOMAIN, certificate notices to $CERT_EMAIL (host/host.conf)"
+  # shellcheck source=engine/lib/remove.sh
+  . "$REPO/engine/lib/remove.sh"
+  # shellcheck source=engine/lib/common.sh
+  . "$REPO/engine/lib/common.sh"
 
-  ssh_sign_in
+  preflight
+  if [[ -n $CHECK_ONLY ]]; then
+    echo 'Ready for setup. Nothing was changed.'
+    return 0
+  fi
+  save_config
+  echo "Setting up $DOMAIN ($ENVIRONMENT) for $ADMIN_USER"
+  admin_user
   packages
+  ssh_sign_in
   firewall
   updates
   node_from_nodesource
   caddy_server
-  deploy_folders
-  admin_account
-  first_deploy
-  admin_units
-  echo "Done."
+  own_accounts
+  own_folders
+  backup_password
+  echo "$SETUP_VERSION" >"$SETUP_MARK"
+  bash "$REPO/engine/deploy.sh" "$SERVER_NAME" --install
+  bash "$ENGINE" --self-check >/dev/null
+  what_is_left
 }
 
-conf() {
-  local value
-  value=$(sed -n "s/^$1=//p" "$REPO/host/host.conf" | tail -n 1)
-  if [[ -z $value ]]; then
-    echo "host/host.conf has no $1." >&2
+# ---- Before anything changes ---------------------------------------------------------------------------------------
+
+problem() {
+  echo "  FIX   $*" >&2
+  PROBLEMS=$((PROBLEMS + 1))
+}
+note() { echo "  note  $*"; }
+
+# Finds every reason setup couldn't finish, says them all at once, and stops if there is one.
+preflight() {
+  local file=${FROM:-$HOST_CONF} os
+  echo 'Checking the server'
+  if [[ ! -f $file ]]; then
+    problem "There is no $file. Copy $REPO/host/host.conf.example, fill it in, and: cbvps-setup --config <file>"
     exit 1
   fi
-  echo "$value"
+  if ! read_host_conf "$file"; then
+    problem "$file (above)"
+    exit 1
+  fi
+  os=$(. /etc/os-release && echo "$ID $VERSION_ID")
+  if [[ $os != 'ubuntu 24.04' ]]; then problem "This is $os; cbvps runs on Ubuntu 24.04 (H9)."; fi
+  if [[ ! $(dpkg --print-architecture) =~ ^(amd64|arm64)$ ]]; then problem 'Node and Caddy are packaged for amd64 and arm64 only.'; fi
+  if [[ ! -d /run/systemd/system ]]; then problem 'systemd is not running here.'; fi
+  if (($(df --output=avail -k /var | tail -n 1) < 2000000)); then problem 'Less than 2 GB is free in /var.'; fi
+  if (($(awk '/^MemTotal/ { print $2 }' /proc/meminfo) < 900000)); then note 'Less than 1 GB of memory: room for one or two small projects.'; fi
+  check_admin_user
+  check_ports
+  check_node
+  check_sources
+  check_dns
+  if [[ $PROBLEMS -gt 0 ]]; then
+    echo "$PROBLEMS to fix first. Nothing was changed." >&2
+    exit 1
+  fi
 }
+
+# Password sign-in is about to go, so there must be a key to sign in with.
+check_admin_user() {
+  local home groups
+  if getent passwd "$ADMIN_USER" >/dev/null; then
+    home=$(getent passwd "$ADMIN_USER" | cut -d: -f6)
+    groups=" $(id -nG "$ADMIN_USER") "
+    if [[ $groups != *' sudo '* ]]; then problem "$ADMIN_USER isn't in the sudo group: usermod -aG sudo $ADMIN_USER"; fi
+    if [[ -z $(plain_keys "$home/.ssh/authorized_keys") ]]; then
+      problem "$ADMIN_USER has no SSH key in $home/.ssh/authorized_keys, and setup turns password sign-in off (H3)."
+    fi
+  elif [[ -z $(plain_keys /root/.ssh/authorized_keys) ]]; then
+    problem "$ADMIN_USER doesn't exist, and root has no SSH key to give it (/root/.ssh/authorized_keys)."
+  fi
+}
+
+# The keys in a file that work for any command: cloud images give root one that only says who to sign in as.
+plain_keys() {
+  grep -E '^(ssh-|ecdsa-|sk-)[a-z0-9@.-]+ [A-Za-z0-9+/=]+' "$1" 2>/dev/null || true
+}
+
+check_ports() {
+  local busy
+  busy=$(ss -Hltnp '( sport = :80 or sport = :443 )' 2>/dev/null | grep -v '"caddy"' || true)
+  if [[ -n $busy ]]; then
+    problem "Something else is on port 80 or 443, which Caddy needs: $(grep -oE '"[^"]+"' <<<"$busy" | sort -u | tr -d '"' | tr '\n' ' ')"
+  fi
+}
+
+node_major() { node -p 'process.versions.node.split(".")[0]' 2>/dev/null || true; }
+
+check_node() {
+  local name wanted have
+  have=$(node_major)
+  if [[ -n $have ]] && ((have > NODE_MAJOR)); then problem "Node $have is installed, newer than the $NODE_MAJOR cbvps installs."; fi
+  if [[ -z $have || $have == "$NODE_MAJOR" ]]; then return 0; fi
+  for name in $(site_names 2>/dev/null); do
+    wanted=$(sed -n 's/.*"node"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "/srv/$name/current/package.json" 2>/dev/null | head -n 1 || true)
+    if [[ -n $wanted && ! $wanted =~ ^\>= ]]; then problem "Node goes from $have to $NODE_MAJOR, and $name's engines.node is $wanted."; fi
+  done
+  note "Node goes from $have to $NODE_MAJOR, and the projects restart."
+}
+
+caddy_is_new_enough() {
+  local have
+  have=$(dpkg-query -W -f='${Version}' caddy 2>/dev/null || true)
+  [[ -n $have ]] && dpkg --compare-versions "$have" ge "$CADDY_MIN"
+}
+
+# That what is still to be downloaded can be.
+check_sources() {
+  local -a urls=()
+  local url
+  if [[ $(node_major) != "$NODE_MAJOR" ]]; then urls+=(https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key); fi
+  if ! caddy_is_new_enough; then urls+=(https://dl.cloudsmith.io/public/caddy/stable/gpg.key); fi
+  if ! command -v curl >/dev/null; then return 0; fi
+  for url in "${urls[@]}"; do
+    if ! curl -fsSL --max-time 20 -o /dev/null "$url"; then problem "$url can't be reached."; fi
+  done
+}
+
+# DNS can come later: Caddy keeps trying until it does.
+check_dns() {
+  local host there mine
+  if [[ $CERTS == internal ]]; then return 0; fi
+  mine=" $(hostname -I) "
+  local -a hosts=()
+  if [[ $LANDING_PAGE == yes ]]; then hosts+=("$DOMAIN" "www.$DOMAIN"); fi
+  if [[ $ADMIN_ACCESS == web ]]; then hosts+=("admin.$DOMAIN"); fi
+  for host in "${hosts[@]}"; do
+    there=$(getent ahostsv4 "$host" 2>/dev/null | awk 'NR == 1 { print $1 }' || true)
+    if [[ -z $there ]]; then
+      note "$host has no DNS record yet; its certificate comes once it has one."
+    elif [[ $mine != *" $there "* ]]; then
+      note "$host leads to $there, which isn't an address on this server (fine behind a proxy or NAT)."
+    fi
+  done
+}
+
+# ---- Helpers -------------------------------------------------------------------------------------------------------
 
 # Writes a file when its content differs, and says so. Returns 1 when nothing changed.
 #   $1 the file, $2 the content
 put() {
-  if [[ -f $1 ]] && [[ $(cat "$1") == "$2" ]]; then return 1; fi
+  if [[ -f $1 && $(cat "$1") == "$2" ]]; then return 1; fi
   mkdir -p "$(dirname "$1")"
   printf '%s\n' "$2" >"$1"
-  echo "Changed $1"
+  echo "Wrote $1"
 }
 
 # Whether account $1 is in group $2, by the group database (so it is true before the account signs in again).
@@ -69,11 +197,10 @@ in_group() {
 }
 
 installed() {
-  dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q 'install ok installed'
+  [[ $(dpkg-query -W -f='${Status}' "$1" 2>/dev/null) == 'install ok installed' ]]
 }
 
 # Installs the packages not installed yet, and says which.
-#   $@ the packages
 apt_install() {
   local missing=() package
   for package in "$@"; do
@@ -81,38 +208,97 @@ apt_install() {
   done
   if [[ ${#missing[@]} -eq 0 ]]; then return 0; fi
   echo "Installing ${missing[*]}"
-  apt-get update -qq
-  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${missing[@]}" >/dev/null
+  apt_get update
+  apt_get install "${missing[@]}"
+}
+
+# apt-get, asking nothing, keeping config files that were changed, and waiting for an update already running.
+apt_get() {
+  DEBIAN_FRONTEND=noninteractive apt-get -y -qq -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confold "$@" >/dev/null
 }
 
 # Adds an apt repository with its signing key, when it isn't there yet.
 #   $1 the name, $2 the key's URL, $3 the source line (with signed-by pointing at /etc/apt/keyrings/$1.gpg)
 apt_repository() {
-  local keyring=/etc/apt/keyrings/$1.gpg
-  if [[ ! -f $keyring ]]; then
+  local keyring=/etc/apt/keyrings/$1.gpg key
+  if [[ ! -s $keyring ]]; then
     mkdir -p /etc/apt/keyrings
-    curl -fsSL "$2" | gpg --dearmor -o "$keyring"
-    chmod 644 "$keyring"
+    # Both in full before the keyring is there: a download that fails leaves nothing that looks finished.
+    key=$(curl -fsSL "$2")
+    gpg --batch --yes --dearmor -o "$keyring.new" <<<"$key"
+    chmod 644 "$keyring.new"
+    mv -f "$keyring.new" "$keyring"
     echo "Added the signing key $keyring"
   fi
-  if put "/etc/apt/sources.list.d/$1.list" "$3"; then apt-get update -qq; fi
+  if put "/etc/apt/sources.list.d/$1.list" "$3"; then apt_get update; fi
 }
 
-# H3: key-only sign-in, no root sign-in. Refuses while the admin account has no key, so it can't lock you out.
+# A system account with no password, home, shell or sign-in.
+#   $1 its name, which is also its group's
+system_account() {
+  if ! getent group "$1" >/dev/null; then groupadd --system "$1"; fi
+  if getent passwd "$1" >/dev/null; then return 0; fi
+  useradd --system --gid "$1" --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$1"
+  echo "Made the account $1"
+}
+
+join_group() {
+  if in_group "$1" "$2"; then return 1; fi
+  usermod -aG "$2" "$1"
+  echo "Added $1 to the group $2"
+}
+
+# A folder with this owner and mode, put back when they changed. $1 the folder, $2 the owner and group, $3 the mode.
+folder() {
+  if [[ -L $1 || (-e $1 && ! -d $1) ]]; then
+    echo "$1 isn't a folder. Move it away, then run this again." >&2
+    exit 1
+  fi
+  if [[ -d $1 && $(stat -c '%U:%G %a' "$1") == "$2 $3" ]]; then return 0; fi
+  install -d -o "${2%:*}" -g "${2#*:}" -m "$3" "$1"
+}
+
+# ---- The steps -----------------------------------------------------------------------------------------------------
+
+save_config() {
+  folder "$CONFIG_DIR" root:root 755
+  if [[ -n $FROM ]] && ! cmp -s "$FROM" "$HOST_CONF"; then
+    install -o root -g root -m 600 "$FROM" "$HOST_CONF.new"
+    mv -f "$HOST_CONF.new" "$HOST_CONF"
+    echo "Copied $FROM to $HOST_CONF"
+  fi
+  chmod 600 "$HOST_CONF"
+}
+
+# The account to sign in with, when there is none: root's keys, and sudo without a password, since it has none.
+admin_user() {
+  local home
+  if getent passwd "$ADMIN_USER" >/dev/null; then return 0; fi
+  useradd --create-home --shell /bin/bash --groups sudo "$ADMIN_USER"
+  home=$(getent passwd "$ADMIN_USER" | cut -d: -f6)
+  install -d -o "$ADMIN_USER" -g "$ADMIN_USER" -m 700 "$home/.ssh"
+  plain_keys /root/.ssh/authorized_keys >"$home/.ssh/authorized_keys"
+  chown "$ADMIN_USER:$ADMIN_USER" "$home/.ssh/authorized_keys"
+  chmod 600 "$home/.ssh/authorized_keys"
+  local rule="/etc/sudoers.d/cbvps-$ADMIN_USER"
+  (umask 337 && echo "$ADMIN_USER ALL=(ALL) NOPASSWD: ALL" >"$rule")
+  visudo -cqf "$rule"
+  MADE_ADMIN=1
+  echo "Made the account $ADMIN_USER, with root's SSH keys and sudo"
+}
+
+packages() {
+  # openssl and the rest of Ubuntu's own are there; these may not be on a minimal image.
+  apt_install ca-certificates curl gnupg git openssh-server sudo ufw fail2ban unattended-upgrades restic
+}
+
+# H3: key-only sign-in, no root sign-in. preflight made sure the admin account has a key.
 ssh_sign_in() {
-  local keys
-  keys=$(getent passwd "$ADMIN_USER" | cut -d: -f6)/.ssh/authorized_keys
-  if ! id -nG "$ADMIN_USER" 2>/dev/null | grep -qw sudo; then
-    echo "$ADMIN_USER doesn't exist or isn't in the sudo group. Make it first (host.md §5 step 2)." >&2
-    exit 1
-  fi
-  if [[ ! -s $keys ]]; then
-    echo "$ADMIN_USER has no SSH key in $keys. Add one before password sign-in is turned off." >&2
-    exit 1
-  fi
-  # Already so (set by hand, say): nothing to change.
   local effective
-  effective=$(sshd -T 2>/dev/null)
+  # sshd -T needs this folder, and with socket activation it isn't there until someone signs in.
+  mkdir -p /run/sshd
+  effective=$(sshd -T)
+  SSH_PORTS=$(ssh_ports "$effective")
   if grep -qx 'passwordauthentication no' <<<"$effective" && grep -qx 'kbdinteractiveauthentication no' <<<"$effective" &&
     grep -qx 'permitrootlogin no' <<<"$effective" && grep -qx 'pubkeyauthentication yes' <<<"$effective"; then
     return 0
@@ -124,146 +310,165 @@ KbdInteractiveAuthentication no
 PermitRootLogin no
 PubkeyAuthentication yes"; then
     sshd -t
-    systemctl reload ssh
-    echo "Reloaded ssh"
+    # Not running when the socket starts it for each sign-in; the next one reads the new settings.
+    systemctl try-reload-or-restart ssh
   fi
 }
 
-packages() {
-  apt_install ca-certificates curl gnupg git ufw fail2ban unattended-upgrades
+# Every port someone could be signing in on (H4): what sshd says, what its socket listens on, and where sessions are
+# open now. $1 what `sshd -T` prints.
+ssh_ports() {
+  {
+    sed -n 's/^port //p' <<<"$1"
+    systemctl show ssh.socket --property=Listen 2>/dev/null | grep -oE ':[0-9]+ ' | tr -d ': ' || true
+    ss -Htnp state established 2>/dev/null | grep '"sshd' | awk '{ sub(/.*:/, "", $3); print $3 }' || true
+  } | grep -E '^[0-9]+$' | sort -un
 }
 
 # H4: only SSH, HTTP and HTTPS come in, and what is blocked isn't logged. ufw says what it changed.
 firewall() {
-  if ! ufw status | grep -q '^Status: active'; then
+  local port rules pattern active=
+  rules=$(ufw status)
+  if grep -q '^Status: active' <<<"$rules"; then active=1; fi
+  if [[ -z $active ]]; then
     ufw default deny incoming
     ufw default allow outgoing
+    # What was added before it is on isn't in `ufw status`.
+    rules=$(ufw show added)
   fi
-  # A rule added by hand may read 22, 22/tcp or OpenSSH.
-  local port rules pattern
-  rules=$(ufw status)
-  for port in 22 80 443; do
-    pattern="^$port(/tcp)? +ALLOW"
-    if [[ $port == 22 ]]; then pattern="^(22(/tcp)?|OpenSSH) +ALLOW"; fi
+  for port in $SSH_PORTS 80 443; do
+    # A rule added by hand may read 22, 22/tcp or OpenSSH.
+    pattern="(^|allow )$port(/tcp)?( +ALLOW|$)"
+    if [[ $port == 22 ]]; then pattern="(^|allow )(22(/tcp)?|OpenSSH)( +ALLOW|$)"; fi
     if ! grep -qE "$pattern" <<<"$rules"; then ufw allow "$port/tcp"; fi
   done
-  if ! ufw status | grep -q '^Status: active'; then ufw --force enable; fi
+  if [[ -z $active ]]; then ufw --force enable; fi
   # Blocked packets aren't logged (H6): the internet's port scans were most of the journal, and nothing reads them.
   if ! grep -qx 'LOGLEVEL=off' /etc/ufw/ufw.conf; then ufw logging off; fi
-  systemctl enable --now --quiet fail2ban
+  # fail2ban watches and blocks the ports sshd is really on.
+  if put /etc/fail2ban/jail.d/cbvps.conf "# Written by cbvps-setup.
+[sshd]
+enabled = true
+backend = systemd
+port = $(paste -sd, <<<"$SSH_PORTS")"; then
+    systemctl enable --quiet fail2ban
+    systemctl restart fail2ban
+  fi
 }
 
 # H5: security updates install themselves, and the server never reboots by itself.
 updates() {
+  local settings
   put /etc/apt/apt.conf.d/20auto-upgrades 'APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";' || true
   # Off unless something turned it on.
-  if apt-config dump | grep -q '^Unattended-Upgrade::Automatic-Reboot "true"'; then
-    put /etc/apt/apt.conf.d/52cbvps-unattended-upgrades '// No automatic reboot (host.md H5). Written by cbvps-setup.
+  settings=$(apt-config dump)
+  if grep -q '^Unattended-Upgrade::Automatic-Reboot "true"' <<<"$settings"; then
+    put /etc/apt/apt.conf.d/zz-cbvps '// No automatic reboot (host.md H5). Written by cbvps-setup.
 Unattended-Upgrade::Automatic-Reboot "false";' || true
   fi
 }
 
-# H5: Node from NodeSource, held to one LTS line, preferred over Ubuntu's own nodejs. A Node already installed keeps
-# its repository settings; only its version is checked.
+# H5: Node from NodeSource, held to one LTS line, preferred over Ubuntu's own nodejs.
 node_from_nodesource() {
-  if ! installed nodejs; then
-    put /etc/apt/preferences.d/nodesource "Package: nodejs
+  local before other name
+  before=$(node_major)
+  if [[ $before == "$NODE_MAJOR" ]]; then return 0; fi
+  # The file NodeSource's own script writes, for another line.
+  for other in /etc/apt/sources.list.d/*; do
+    if [[ $other != */nodesource.list && -f $other ]] && grep -q 'deb\.nodesource\.com' "$other"; then
+      mv "$other" "$other.disabled"
+      echo "Turned $other off (renamed): cbvps has its own"
+    fi
+  done
+  put /etc/apt/preferences.d/nodesource "Package: nodejs
 Pin: origin deb.nodesource.com
 Pin-Priority: 600" || true
-    apt_repository nodesource https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
-      "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_$NODE_MAJOR.x nodistro main"
-    apt_install nodejs
-  fi
-  if [[ $(node -p 'process.versions.node.split(".")[0]') != "$NODE_MAJOR" ]]; then
+  apt_repository nodesource https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
+    "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_$NODE_MAJOR.x nodistro main"
+  echo "Installing Node $NODE_MAJOR"
+  apt_get install nodejs
+  if [[ $(node_major) != "$NODE_MAJOR" ]]; then
     echo "Node is $(node -v), not $NODE_MAJOR. Check: apt-cache policy nodejs" >&2
     exit 1
   fi
+  if [[ -z $before ]]; then return 0; fi
+  # A running app keeps the Node it started with until it is restarted.
+  for name in $(site_names 2>/dev/null); do
+    if systemctl is-active --quiet "$name.service"; then systemctl restart "$name.service"; fi
+  done
 }
 
-# Caddy from its own repository. The deploy installs the Caddyfile; the sites folder is where each project's file goes.
+# Caddy from its own repository. The engine writes its config (H7).
 caddy_server() {
-  if ! installed caddy; then
+  if ! caddy_is_new_enough; then
     apt_repository caddy-stable https://dl.cloudsmith.io/public/caddy/stable/gpg.key \
       "deb [signed-by=/etc/apt/keyrings/caddy-stable.gpg] https://dl.cloudsmith.io/public/caddy/stable/deb/debian any-version main"
-    apt_install caddy
+    echo 'Installing Caddy'
+    apt_get install caddy
   fi
-  if [[ ! -d /etc/caddy/sites ]]; then
-    mkdir -p /etc/caddy/sites
-    echo "Made /etc/caddy/sites"
-  fi
+  folder /etc/caddy/sites root:root 755
+  systemctl enable --quiet caddy
 }
 
-deploy_folders() {
-  if [[ ! -f /etc/cbvps/sites ]]; then
-    mkdir -p /etc/cbvps
-    touch /etc/cbvps/sites
-    echo "Made /etc/cbvps/sites, the list of projects the timer deploys"
+# The accounts cbvps's own parts run as (docs/admin.md §3, host.md H34). None can do anything as root.
+own_accounts() {
+  system_account "$ADMIN_ACCOUNT"
+  system_account "$MONITOR_ACCOUNT"
+  # The admin page reads logs, and ADMIN_USER opens its socket through the tunnel (A2).
+  join_group "$ADMIN_ACCOUNT" systemd-journal || true
+  if join_group "$ADMIN_USER" "$ADMIN_ACCOUNT"; then
+    echo 'Sign out and in once before using npm run admin.'
   fi
+  # Caddy reaches the web page's socket through this group. Never through cbvps-admin's: that one opens the tunnel's
+  # socket, which asks for no passkey.
+  if ! getent group "$WEB_GROUP" >/dev/null; then groupadd --system "$WEB_GROUP"; fi
+  if join_group caddy "$WEB_GROUP" && systemctl is-active --quiet caddy; then systemctl restart caddy; fi
 }
 
-# The admin page's system account (docs/admin.md A4): no password, no shell, no sign-in, and in systemd-journal to
-# read logs. ADMIN_USER joins its group to open the page's socket through a tunnel (A2). The spool folder is where the
-# page writes requests (A5); only the account may use it, and the root handler trusts nothing in it.
-admin_account() {
-  if ! getent group "$ADMIN_ACCOUNT" >/dev/null; then
-    groupadd --system "$ADMIN_ACCOUNT"
-    echo "Made the group $ADMIN_ACCOUNT"
+own_folders() {
+  folder "$PROJECTS_DIR" root:root 700
+  if [[ ! -f $SITES ]]; then
+    echo '# The projects on this server, one per line (add-site and remove-site keep this).' >"$SITES"
   fi
-  if ! getent passwd "$ADMIN_ACCOUNT" >/dev/null; then
-    useradd --system --gid "$ADMIN_ACCOUNT" --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin \
-      "$ADMIN_ACCOUNT"
-    echo "Made the account $ADMIN_ACCOUNT, which the admin page runs as"
-  fi
-  if ! in_group "$ADMIN_ACCOUNT" systemd-journal; then
-    usermod -aG systemd-journal "$ADMIN_ACCOUNT"
-    echo "Added $ADMIN_ACCOUNT to systemd-journal, to read logs"
-  fi
-  if ! in_group "$ADMIN_USER" "$ADMIN_ACCOUNT"; then
-    usermod -aG "$ADMIN_ACCOUNT" "$ADMIN_USER"
-    echo "Added $ADMIN_USER to $ADMIN_ACCOUNT. Sign out and in once to reach the admin page (docs/admin.md §4)."
-  fi
-  if [[ -L $SPOOL || (-e $SPOOL && ! -d $SPOOL) ]]; then
-    echo "$SPOOL isn't a folder. Remove it, then run this again." >&2
-    exit 1
-  fi
-  if [[ ! -d $SPOOL ]]; then
-    install -d -o "$ADMIN_ACCOUNT" -g "$ADMIN_ACCOUNT" -m 700 "$SPOOL"
-    echo "Made $SPOOL, where the admin page leaves its requests"
-  elif [[ $(stat -c '%U:%G %a' "$SPOOL") != "$ADMIN_ACCOUNT:$ADMIN_ACCOUNT 700" ]]; then
-    chown "$ADMIN_ACCOUNT:$ADMIN_ACCOUNT" "$SPOOL"
-    chmod 700 "$SPOOL"
-    echo "Set $SPOOL to $ADMIN_ACCOUNT:$ADMIN_ACCOUNT, mode 700"
-  fi
+  folder /var/lib/cbvps root:root 755
+  folder "$SPOOL" "$ADMIN_ACCOUNT:$ADMIN_ACCOUNT" 700
+  folder /var/lib/cbvps-admin "$ADMIN_ACCOUNT:$ADMIN_ACCOUNT" 700
+  folder "$LOG_ROOT" "root:$ADMIN_ACCOUNT" 750
 }
 
-# The server repo's first deploy installs its files (H12). After that the timer keeps them up to date.
-first_deploy() {
-  if [[ -f /usr/local/lib/cbvps/deploy.sh ]]; then return 0; fi
-  echo "Deploying the server repo for the first time"
-  bash "$REPO/engine/deploy.sh" cbvps
+# H36: without this password nobody can read the backups, the owner included.
+backup_password() {
+  if [[ -z $BACKUP_TARGET || -n $(env_value "$BACKUP_ENV" RESTIC_PASSWORD) ]]; then return 0; fi
+  local password
+  password=$(head -c 32 /dev/urandom | base64 | tr -d '/+=\n')
+  (
+    umask 077
+    {
+      echo '# What restic needs to reach BACKUP_TARGET, as KEY=value lines (docs/install.md §4).'
+      echo "RESTIC_PASSWORD=$password"
+    } >>"$BACKUP_ENV"
+  )
+  NEW_PASSWORD=1
 }
 
-# Turns the admin page on now that its account exists. The deploy that installed the units skipped them until then,
-# and turns them on itself only at the server repo's next commit (docs/admin.md A21).
-admin_units() {
-  local unit
-  for unit in "${ADMIN_UNITS[@]}"; do
-    if [[ ! -f /etc/systemd/system/$unit ]]; then
-      echo "The admin page's units aren't installed yet; the server repo's next deploy installs and turns them on."
-      return 0
-    fi
-  done
-  local reloaded=
-  for unit in "${ADMIN_UNITS[@]}"; do
-    if systemctl is-enabled --quiet "$unit" && systemctl is-active --quiet "$unit"; then continue; fi
-    if [[ -z $reloaded ]]; then
-      systemctl daemon-reload
-      reloaded=1
-    fi
-    systemctl enable --now --quiet "$unit"
-    echo "Turned on $unit"
-  done
+NEW_PASSWORD=
+what_is_left() {
+  echo
+  echo "cbvps is running on $DOMAIN."
+  if [[ -n $MADE_ADMIN ]]; then
+    echo "- Root can't sign in over SSH any more. Before you close this session, check in another window: ssh $ADMIN_USER@<this server>"
+  fi
+  if [[ -n $NEW_PASSWORD ]]; then
+    echo "- Copy the password in $BACKUP_ENV somewhere safe off this server: without it the backups can't be opened."
+    echo '  Put what the target needs to sign in there too, then try it: sudo cbvps backup'
+  fi
+  if [[ -n $ALERT_URL ]]; then echo '- Try the alerts: sudo cbvps test-alert'; fi
+  if [[ $ADMIN_ACCESS == web ]]; then
+    echo "- Add your device to https://admin.$DOMAIN: sudo cbvps admin-link"
+  fi
+  echo '- Add a project: sudo cbvps add <name> <git-url>'
+  echo '- See how everything is: cbvps doctor'
 }
 
-main "$@"
+main "$@"; exit $?

@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Installs cbvps on a throwaway Ubuntu 24.04 container and uses it, for real: systemd, Caddy, accounts, timers. Needs
+# Docker. CI runs it (.github/workflows/ci.yml); `npm test` doesn't.
+#   test/install/run [<image>]   <image>: one to use in place of the Dockerfile's, such as one with packages in it
+set -euo pipefail
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+CONTAINER=cbvps-install-test-$$
+
+main() {
+  local image=${1:-} tries=0
+  if [[ -z $image ]]; then
+    image=cbvps-install-test
+    docker build --quiet --tag "$image" "$HERE"
+  fi
+  trap 'docker rm --force "$CONTAINER" >/dev/null' EXIT
+  docker run --detach --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp --name "$CONTAINER" "$image" >/dev/null
+  until docker exec "$CONTAINER" systemctl is-system-running 2>/dev/null | grep -qE 'running|degraded'; do
+    tries=$((tries + 1))
+    if ((tries > 60)); then
+      echo 'systemd did not start in the container.' >&2
+      exit 1
+    fi
+    sleep 0.5
+  done
+  # The commit that is checked out, as the repo it installs from.
+  git -C "$HERE" bundle create --quiet - HEAD | docker exec --interactive "$CONTAINER" sh -c 'cat >/root/cbvps.bundle'
+  docker cp --quiet "$HERE/inside" "$CONTAINER:/root/inside"
+  docker exec "$CONTAINER" bash /root/inside
+}
+
+main "$@"

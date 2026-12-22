@@ -447,7 +447,7 @@ test('the disk: an alert over 90%, and another only under 85%', async (t) => {
   assert.equal(server.record('server').disk, null);
 });
 
-test('certificates: asked for hourly, alerted under 14 days and when renewed', async (t) => {
+test('certificates: asked for hourly, or sooner while that fails; alerted under 14 days and when renewed', async (t) => {
   const server = makeServer(t);
   server.snapshot({ SITE: 'shop.example.org' });
   server.certificates.set('shop.example.org', 13 * DAY);
@@ -456,13 +456,15 @@ test('certificates: asked for hourly, alerted under 14 days and when renewed', a
   assert.equal(server.aptRuns, 1, 'so are the updates');
   assert.deepEqual(server.newAlerts(), ['[example.org] the certificate of shop.example.org ends in 13 days, and wasn\'t renewed.']);
   server.certificates.set('shop.example.org', null);
-  await server.passes(60);
+  await server.passes(4);
   assert.equal(server.certificateChecks.length, 2);
   assert.deepEqual(server.record().certificate,
     { host: 'shop.example.org', expires: null, error: 'ECONNREFUSED', checked: START + 3600 });
+  await server.passes(3);
+  assert.equal(server.certificateChecks.length, 3, 'five minutes later');
   assert.deepEqual(server.newAlerts(), [], 'not known is not renewed');
   server.certificates.set('shop.example.org', 90 * DAY);
-  await server.passes(1);
+  await server.passes(5);
   assert.deepEqual(server.newAlerts(), ['[example.org] the certificate of shop.example.org was renewed.']);
   server.snapshot({ SITE: 'new.example.org' });
   await server.passes(1);
