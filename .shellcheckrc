@@ -1,0 +1,2 @@
+# x= next to other assignments is how this code sets several variables to nothing.
+disable=SC1007,SC2153

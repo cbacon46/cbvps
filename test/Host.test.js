@@ -1,6 +1,5 @@
 // @ts-check
-// Checks the files the server repo installs on the VPS against docs/host.md: the main Caddyfile and its (common)
-// snippet (H7), the site files, journald retention (H6), the deploy units (H16), the admin page's units and what
+// Checks the files cbvps installs on the server as they are, against docs/host.md: journald retention (H6), the deploy units (H16), the admin page's units and what
 // cbvps-setup makes for it (H11, H12, H21, docs/admin.md), and host.conf (H11). These run anywhere, Windows included;
 // the engine's behaviour is checked in Engine.test.js.
 import { test } from 'node:test';
@@ -13,50 +12,11 @@ const ROOT = fileURLToPath(new URL('../', import.meta.url));
 /** @param {string} path relative to the repo */
 const read = (path) => readFileSync(join(ROOT, path), 'utf8');
 
-/** The body of a top-level Caddyfile block that starts with `head {`, or undefined. */
-function caddyBlock(/** @type {string} */ text, /** @type {string} */ head) {
-  const escaped = head.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`^${escaped} \\{\\n([\\s\\S]*?)^\\}`, 'm').exec(text)?.[1];
-}
-
-test('the main Caddyfile defines (common) and then imports every site file (H7)', () => {
-  const caddyfile = read('host/Caddyfile');
-  const common = caddyBlock(caddyfile, '(common)');
-  assert.ok(common, 'there is a (common) snippet');
-  // Every site is staging: a header keeps it out of search engines. No robots.txt Disallow, which would hide it.
-  assert.match(common, /X-Robots-Tag "noindex, nofollow"/);
-  assert.match(common, /Strict-Transport-Security "max-age=31536000"/);
-  assert.match(common, /^\tencode zstd gzip$/m);
-  assert.match(common, /output discard/, 'access logs are off');
-  const imports = caddyfile.indexOf('import /etc/caddy/sites/*.caddy');
-  assert.ok(imports > caddyfile.indexOf('(common) {'), 'the snippet comes before the sites that import it');
-  assert.doesNotMatch(caddyfile, /^[ \t]*[^#\s].*robots\.txt/m, 'no robots.txt outside comments');
-});
-
-test('every site block in the landing page site file imports (common) (H7)', () => {
-  const site = read('host/cbvps.caddy');
-  const heads = [...site.matchAll(/^([^#\s].*?) \{$/gm)].map((match) => match[1]);
-  assert.deepEqual(heads, ['{{DOMAIN}}', 'www.{{DOMAIN}}']);
-  for (const head of heads) {
-    assert.match(caddyBlock(site, head) ?? '', /^\timport common$/m, head);
-  }
-});
-
 test('host.conf sets the admin user, the landing page domain and the certificate email, and nothing else (H11)', () => {
   const conf = read('host/host.conf');
   const lines = conf.split('\n').filter((line) => line && !line.startsWith('#'));
   const keys = lines.map((line) => /^([A-Z_]+)=(\S+)$/.exec(line)?.[1]);
   assert.deepEqual(keys, ['ADMIN_USER', 'DOMAIN', 'CERT_EMAIL']);
-});
-
-test('every {{KEY}} in the files the deploy installs is set in host.conf', () => {
-  const keys = new Set([...read('host/host.conf').matchAll(/^([A-Z_]+)=/gm)].map((match) => match[1]));
-  const manifest = read('engine/files');
-  for (const [, source] of manifest.matchAll(/^(\S+) \S+ \d+$/gm)) {
-    for (const [, key] of read(source).matchAll(/\{\{([A-Z_]+)\}\}/g)) {
-      assert.ok(keys.has(key), `${source} uses {{${key}}}`);
-    }
-  }
 });
 
 test('logs are kept 30 days, for the whole host (H6)', () => {
@@ -66,9 +26,6 @@ test('logs are kept 30 days, for the whole host (H6)', () => {
 test('the journal holds only what matters: no blocked packets, no requests, no idle timer passes (H6)', () => {
   // ufw logs nothing it blocks.
   assert.match(read('host/cbvps-setup'), /^ {2}if ! grep -qx 'LOGLEVEL=off' \/etc\/ufw\/ufw\.conf; then ufw logging off; fi$/m);
-  // Caddy's default logger drops every access log, a host no site serves included.
-  const global = /^\{\n([\s\S]*?)^\}/m.exec(read('host/Caddyfile'))?.[1] ?? '';
-  assert.match(global, /^\tlog default \{\n\t\texclude http\.log\.access\n\t\}$/m);
   // systemd's info lines about each timer pass are dropped; the engine's own output is kept, at notice.
   const service = read('engine/cbvps-deploy.service');
   assert.match(service, /^LogLevelMax=notice$/m);
@@ -264,10 +221,11 @@ test('cbvps-setup turns the admin page on after the first deploy (A21)', () => {
   assert.match(setup, /systemctl enable --now --quiet "\$unit"/);
 });
 
-test('the manifest installs every server file in host/ and engine/, each from a file in the repo (H12)', () => {
+test('the manifest installs every server file in host/ and engine/, as it is (H12)', () => {
   const manifest = read('engine/files');
   const sources = [...manifest.matchAll(/^(\S+) (\S+) (\d+)$/gm)].map((match) => match[1]);
-  const inRepo = ['host', 'engine'].flatMap((dir) => readdirSync(join(ROOT, dir)).map((file) => `${dir}/${file}`));
+  const inRepo = ['host', 'engine', 'engine/lib'].flatMap((dir) => readdirSync(join(ROOT, dir), { withFileTypes: true })
+    .filter((entry) => entry.isFile()).map((entry) => `${dir}/${entry.name}`));
   // host.conf is read, not installed; the manifest is this list.
   const expected = inRepo.filter((file) => !['host/host.conf', 'engine/files'].includes(file)).sort();
   assert.deepEqual([...sources].sort(), expected);
@@ -282,5 +240,6 @@ test('the commands and the engine are executable, and nothing else is', () => {
   for (const [, source, , mode] of manifest.matchAll(/^(\S+) (\S+) (\d+)$/gm)) {
     const script = read(source).startsWith('#!');
     assert.equal(mode === '755', script, `${source}: mode ${mode}`);
+    assert.doesNotMatch(read(source), /\{\{[A-Z]+\}\}/, `${source}: nothing to fill in, which a v1 engine would refuse`);
   }
 });

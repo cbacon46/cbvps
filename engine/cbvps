@@ -1,0 +1,241 @@
+#!/usr/bin/env bash
+# `cbvps` (host.md H18), installed as /usr/local/bin/cbvps: everything there is to do on the server, in one command.
+# Most of it is the engine's; `cbvps help` lists it.
+set -euo pipefail
+
+LIB=${CBVPS_ROOT:-}/usr/local/lib/cbvps/lib
+for part in remove common status project migrate server; do
+  # shellcheck source=/dev/null
+  . "$LIB/$part.sh"
+done
+
+main() {
+  local command=${1:-status}
+  if [[ $command =~ ^(help|-h|--help)$ ]]; then
+    help
+    return
+  fi
+  if [[ -z $ROOT && $EUID -ne 0 ]]; then exec sudo "$0" "$@"; fi
+  if [[ $# -gt 0 ]]; then shift; fi
+  case $command in
+    status) exec bash "$ENGINE" ;;
+    deploy) exec bash "$ENGINE" "$@" ;;
+    restart | park) one_name "$@"; exec bash "$ENGINE" "$1" "--$command" ;;
+    remove) one_name "$@"; exec bash "$ENGINE" "$1" --remove ;;
+    auto-update) exec bash "$ENGINE" "${1:-}" --auto-update "${2:-}" ;;
+    add) exec bash "$ROOT/usr/local/bin/add-site" "$@" ;;
+    upgrade) exec bash "$ENGINE" "$SERVER_NAME" "$@" ;;
+    backup) exec bash "$ENGINE" --backup ;;
+    restore) exec bash "$ENGINE" --restore "$@" ;;
+    setup) exec bash "$ROOT/usr/local/bin/cbvps-setup" "$@" ;;
+    settings) settings "$@" ;;
+    logs) logs "$@" ;;
+    doctor) doctor ;;
+    admin-link) admin_link ;;
+    test-alert) test_alert ;;
+    uninstall) uninstall ;;
+    *)
+      echo "There is no \`cbvps $command\`." >&2
+      help >&2
+      exit 1
+      ;;
+  esac
+}
+
+help() {
+  cat <<'HELP'
+cbvps status                          the projects, and how each one's last deploy went
+cbvps deploy <name> [commit]          deploy a project, or go back to a commit
+cbvps restart <name>                  restart its service
+cbvps park <name>                     take it off the server, keeping everything; deploy brings it back
+cbvps auto-update <name> on|off       whether new commits deploy by themselves (<name> may be cbvps)
+cbvps logs <name>                     follow what its service prints
+cbvps settings <name>                 show the server's settings for a project; and change them:
+  --branch <branch>                   the branch it follows
+  --hosts "<host> [<host> ...]"       its own host names; the others redirect to the first ("" for <name>.<domain>)
+  --password <user>                   ask for a password on every page
+  --no-password
+cbvps add <name> <git-url> [branch]   add a project
+cbvps remove <name>                   remove one, keeping a final copy of its data
+
+cbvps upgrade [<version> | --check]   upgrade cbvps
+cbvps backup                          back up now
+cbvps restore [<name> [snapshot]]     list the backups, or bring a project back
+cbvps admin-link                      a one-time link that adds a passkey to the admin page
+cbvps test-alert                      send a test alert
+cbvps doctor                          check that everything on the server is as it should be
+cbvps setup                           run setup again, after changing /etc/cbvps/host.conf
+cbvps uninstall                       take cbvps off the server
+HELP
+}
+
+one_name() {
+  if [[ $# -ne 1 ]]; then
+    help >&2
+    exit 1
+  fi
+}
+
+# Shows or changes /etc/cbvps/projects/<name>.conf (H28). A change that affects the site or its branch deploys at once,
+# at the commit it is on.
+settings() {
+  local name=${1:-}
+  read_host_conf "$HOST_CONF" || exit 1
+  if ! is_site "$name" && [[ ! -f $ROOT/etc/$name/add-site ]]; then refuse "\"$name\" isn't a project on this server."; fi
+  set_project "$name"
+  shift
+  if [[ $# -eq 0 ]]; then
+    read_project_conf
+    printf '%-10s %s\n' Repo "$REPO" Branch "$BRANCH" Port "$PORT" Hosts "$HOSTS" Password "${PRIVATE_USER:-none}" \
+      'Auto' "$(auto_update "$name")"
+    echo "Its own settings: sudoedit /etc/$name/env, then: deploy $name --restart"
+    return
+  fi
+  local before
+  before=$(cat "$PROJECT_CONF" 2>/dev/null || true)
+  while [[ $# -gt 0 ]]; do
+    case $1 in
+      --branch) set_project_setting BRANCH "${2:?--branch needs a branch}"; shift 2 ;;
+      --hosts) set_project_setting HOSTS "${2?--hosts needs host names}"; shift 2 ;;
+      --no-password)
+        set_project_setting PRIVATE_USER ''
+        set_project_setting PRIVATE_HASH ''
+        shift
+        ;;
+      --password)
+        local hash
+        # Caddy asks for it twice, and shows nothing.
+        hash=$(caddy hash-password --algorithm bcrypt)
+        set_project_setting PRIVATE_USER "${2:?--password needs a name to sign in with}"
+        set_project_setting PRIVATE_HASH "$hash"
+        shift 2
+        ;;
+      *) refuse "\"$1\" isn't a setting. See: cbvps help" ;;
+    esac
+  done
+  if ! (read_project_conf); then
+    (umask 077 && printf '%s\n' "$before" >"$PROJECT_CONF")
+    refuse 'Nothing was changed.'
+  fi
+  echo "Saved. It counts from $name's next deploy; to use it now: deploy $name"
+}
+
+logs() {
+  one_name "$@"
+  if ! is_site "$1"; then refuse "\"$1\" isn't a project on this server."; fi
+  exec journalctl --unit "$1.service" --unit "$1.job-*" --lines 100 --follow
+}
+
+admin_link() {
+  read_host_conf "$HOST_CONF" || exit 1
+  if [[ $ADMIN_ACCESS != web ]]; then refuse 'The admin page is only reached through SSH on this server (ADMIN_ACCESS=ssh in host.conf).'; fi
+  if ! setup_done; then refuse 'Run sudo cbvps-setup first.'; fi
+  exec setpriv --reuid="$ADMIN_ACCOUNT" --regid="$ADMIN_ACCOUNT" --init-groups --reset-env -- \
+    node "$SERVER_DIR/admin/EnrollLink.js" "https://admin.$DOMAIN"
+}
+
+test_alert() {
+  read_host_conf "$HOST_CONF" || exit 1
+  CREDENTIALS_DIRECTORY=$CONFIG_DIR exec node "$SERVER_DIR/monitor/Monitor.js" --test-alert
+}
+
+# ---- doctor --------------------------------------------------------------------------------------------------------
+
+PROBLEMS=0
+good() { printf '  ok    %s\n' "$*"; }
+bad() {
+  printf '  FIX   %s\n' "$*"
+  PROBLEMS=$((PROBLEMS + 1))
+}
+
+# Looks at everything and changes nothing. Exits 1 when something needs fixing.
+doctor() {
+  local unit name wanted free host mine there
+  echo 'The server'
+  if read_host_conf "$HOST_CONF"; then good "host.conf ($ENVIRONMENT, $CHANNEL)"; else bad 'host.conf (above)'; fi
+  if setup_done; then good 'setup has run for this version'; else bad 'this version needs setup run again: sudo cbvps-setup'; fi
+  if bash "$ENGINE" --self-check >/dev/null; then good "the engine, $(installed_version)"; else bad 'the engine (above)'; fi
+  if caddy_valid; then good 'the Caddy config'; else bad 'the Caddy config (above)'; fi
+  for unit in caddy.service cbvps-deploy.timer $(server_units); do
+    if [[ $unit != caddy.service ]] && { ! grep -q '^\[Install\]' "$ROOT/etc/systemd/system/$unit" 2>/dev/null || ! unit_wanted "$unit"; }; then
+      continue
+    fi
+    if systemctl is-active --quiet "$unit"; then good "$unit"; else bad "$unit isn't running. See: systemctl status $unit"; fi
+  done
+  free=$(df --output=pcent "$ROOT/var" | tail -n 1 | tr -dc '0-9')
+  if ((free < 85)); then good "the disk is $free% full"; else bad "the disk is $free% full"; fi
+  if [[ -f $ROOT/run/reboot-required ]]; then bad 'security updates wait for a reboot: sudo reboot'; fi
+  if [[ -n $BACKUP_TARGET ]]; then
+    wanted=$(marker "$STATUS_ROOT/$SERVER_NAME/backup" | cut -f1,2 | tr '\t' ' ')
+    if [[ $wanted == *' ok' ]]; then good "the last backup, $wanted"; else bad "the last backup: ${wanted:-none yet. Run: cbvps backup}"; fi
+  else
+    printf '  -     %s\n' 'no backups off this server (BACKUP_TARGET in host.conf)'
+  fi
+  if [[ -z $ALERT_URL ]]; then printf '  -     %s\n' 'no alerts (ALERT_URL in host.conf)'; fi
+
+  mine=" $(hostname -I 2>/dev/null || true) "
+  for name in $(site_names); do
+    echo "$name"
+    set_project "$name"
+    if ! (read_project_conf); then
+      bad "$(basename "$PROJECT_CONF") (above)"
+      continue
+    fi
+    read_project_conf
+    if [[ -f $STATE/parked ]]; then
+      printf '  -     %s\n' parked
+      continue
+    fi
+    if [[ -n $(current_release) ]]; then good "deployed $(current_release | cut -c1-7)"; else bad "nothing deployed: deploy $name"; fi
+    if [[ -f $STATE/failed ]]; then bad "the deploy of $(cut -c1-7 "$STATE/failed") failed: cbvps status"; fi
+    if [[ -f $ROOT/etc/systemd/system/$name.service ]]; then
+      if systemctl is-active --quiet "$name.service"; then good "$name.service"; else bad "$name.service isn't running: cbvps logs $name"; fi
+    fi
+    for host in $HOSTS; do
+      there=$(getent ahostsv4 "$host" 2>/dev/null | awk 'NR == 1 { print $1 }' || true)
+      if [[ -z $there ]]; then
+        bad "$host has no DNS record"
+      elif [[ $mine != *" $there "* ]]; then
+        printf '  -     %s\n' "$host leads to $there, which isn't an address of this server (fine behind a proxy)"
+      else
+        good "$host leads here"
+      fi
+    done
+  done
+  echo
+  if [[ $PROBLEMS -gt 0 ]]; then
+    echo "$PROBLEMS to fix."
+    exit 1
+  fi
+  echo 'All good.'
+}
+
+# ---- uninstall -----------------------------------------------------------------------------------------------------
+
+# Stops cbvps and takes its own files off. The projects keep running as they are, and nothing of theirs is touched.
+uninstall() {
+  local answer unit rel
+  echo 'This stops automatic deploys, monitoring, backups and the admin page, and removes cbvps'\''s own programs and units.'
+  echo 'The projects keep running, with their data, and so does Caddy with its config. Remove projects first (cbvps remove'
+  echo '<name>) if they should go too.'
+  read -r -p 'Type uninstall to go on: ' answer || true
+  if [[ $answer != uninstall ]]; then
+    echo 'Nothing was removed.' >&2
+    exit 1
+  fi
+  take_lock
+  while read -r _ rel _; do
+    if [[ $rel != etc/systemd/system/* ]]; then continue; fi
+    unit=${rel##*/}
+    systemctl disable --now --quiet "$unit" 2>/dev/null || true
+    if [[ -e $ROOT/$rel ]]; then remove_path "$ROOT/$rel"; fi
+  done < <(listed_files <"$SERVER_DIR/engine/files")
+  systemctl daemon-reload
+  for rel in deploy add-site remove-site cbvps-setup cbvps; do
+    if [[ -e $ROOT/usr/local/bin/$rel ]]; then remove_path "$ROOT/usr/local/bin/$rel"; fi
+  done
+  echo 'Done. Left for you to delete when you are sure: /usr/local/lib/cbvps, /srv/cbvps, /etc/cbvps, /var/lib/cbvps,'
+  echo '/var/lib/cbvps-admin, /var/lib/cbvps-monitor, /var/log/cbvps, /var/cache/cbvps, /var/spool/cbvps-admin.'
+}
+
+main "$@"; exit $?

@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Projects running on cbvps.tech">
+  <meta name="description" content="Projects running on {{DOMAIN}}">
   <meta name="color-scheme" content="light dark">
-  <title>cbvps.tech</title>
+  <title>{{DOMAIN}}</title>
   <link rel="icon" href="Favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="css/Site.css">
 </head>
@@ -14,34 +14,14 @@
     <header class="page-head">
       <img class="mark" src="Favicon.svg" alt="" width="44" height="44">
       <div>
-        <h1>cbvps.tech</h1>
+        <h1>{{DOMAIN}}</h1>
         <p class="tagline">Projects running on this server</p>
       </div>
     </header>
 
-    <!-- One <li> per row of the project list in docs/host.md §2 (C3); the tests check they match -->
+    <!-- The engine fills this in (docs/plan.md C3): a card per project, from its deploy/app.conf -->
     <ul class="projects">
-      <li>
-        <a class="project" href="https://dndsheets.cbvps.tech/">
-          <span class="project-name">D&amp;D Sheets</span>
-          <span class="project-text">Build D&amp;D 5e characters, save them, and print a clean sheet</span>
-          <span class="project-host">dndsheets.cbvps.tech</span>
-        </a>
-      </li>
-      <li>
-        <a class="project" href="https://finnequipment.cbvps.tech/">
-          <span class="project-name">CB &amp; Sons Equipment</span>
-          <span class="project-text">Bark blower rental and used sales across New England (staging)</span>
-          <span class="project-host">finnequipment.cbvps.tech</span>
-        </a>
-      </li>
-      <li>
-        <a class="project" href="https://cbsons.cbvps.tech/">
-          <span class="project-name">CB &amp; Sons back office</span>
-          <span class="project-text">Listings, customers and the rental schedule for CB &amp; Sons Equipment (staging, private)</span>
-          <span class="project-host">cbsons.cbvps.tech</span>
-        </a>
-      </li>
+      <!-- projects -->
     </ul>
   </main>
 </body>

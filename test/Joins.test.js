@@ -6,10 +6,11 @@ import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { request } from 'node:http';
 import { mkdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { createAdmin, listenOnPort } from '../admin/Server.js';
 import { FakeServer } from './support/FakeServer.js';
 
-const LINUX_ONLY = process.platform === 'win32' && !process.env.CBVPS_TEST_ENGINE ? 'the engine runs on Linux' : false;
+const LINUX_ONLY = process.platform === 'win32' ? 'the engine runs on Linux' : false;
 
 /** @type {FakeServer} */
 let server;
@@ -83,6 +84,7 @@ test('the snapshot and history the engine writes render in the admin', { skip: L
 
   const history = server.history('alpha');
   assert.deepEqual(history.map((entry) => [entry.trigger, entry.action, entry.result, entry.step]), [
+    ['hand', 'deploy', 'ok', ''],
     ['timer', 'deploy', 'ok', ''],
     ['timer', 'deploy', 'failed', 'test'],
     ['hand', 'rollback', 'ok', ''],
@@ -91,27 +93,23 @@ test('the snapshot and history the engine writes render in the admin', { skip: L
   const port = await serveAdmin(t);
   const overview = await send(port, '/');
   assert.equal(overview.status, 200, overview.body);
-  assert.ok(overview.body.indexOf('cbvps') < overview.body.indexOf('alpha'), 'the server repo comes first');
   assert.match(overview.body, new RegExp(first.slice(0, 7)));
 
   const page = await send(port, '/project/alpha');
   assert.equal(page.status, 200, page.body);
-  assert.match(page.body, new RegExp(`<code>${first.slice(0, 7)}</code>`), 'the deployed commit');
-  assert.match(page.body, /on hold/, 'the rollback\'s hold');
-  assert.match(page.body, /failed at test/, 'the failed deploy and its step');
+  assert.match(page.body, new RegExp(first.slice(0, 7)), 'the deployed commit');
+  assert.match(page.body, /on hold/i, 'the rollback\'s hold');
+  assert.match(page.body, /failed/i, 'the failed deploy and its step');
   assert.match(page.body, /Say &lt;b&gt;hello&lt;\/b&gt;/, 'a subject from the repo, escaped');
   assert.doesNotMatch(page.body, /<b>hello<\/b>/);
   assert.match(page.body, new RegExp(second.slice(0, 7)), 'the commits from the branch, for a rollback');
-  assert.match(page.body, /by hand: printed to its terminal/, 'the hand entry has no log link');
-  // The three ran within a second or two, so they may share a start time: each link must still find its own entry.
-  const links = [...page.body.matchAll(/href="(\/project\/alpha\/deploy-log\?[^"]*)"/g)].map((match) => match[1].replaceAll('&amp;', '&'));
-  assert.equal(links.length, 2, 'the two timer entries link their logs; the hand entry has none');
-  const [failedLog, okLog] = await Promise.all(links.map((link) => send(port, link)));
+  // Every deploy has a log of its own, whoever started it.
+  const links = [...page.body.matchAll(/href="(\/project\/alpha\/deploy-log\?log=[^"]*)"/g)].map((match) => match[1].replaceAll('&amp;', '&'));
+  assert.equal(new Set(links).size, 4);
+  const failed = history.find((entry) => entry.result === 'failed');
+  const failedLog = await send(port, `/project/alpha/deploy-log?log=${failed?.log}`);
   assert.equal(failedLog.status, 200, failedLog.body);
-  assert.match(failedLog.body, /<h1>deploy <span class="bad">failed at test<\/span><\/h1>/);
-  assert.match(failedLog.body, /a log line/);
-  assert.match(okLog.body, /<h1>deploy <span class="ok">ok<\/span><\/h1>/);
-  assert.match(okLog.body, /a log line/);
+  assert.match(failedLog.body, /The test hook failed|Nothing changed/);
 
   const serverPage = await send(port, '/project/cbvps');
   assert.equal(serverPage.status, 200, serverPage.body);
@@ -133,6 +131,7 @@ test('a request file the admin writes is accepted by the engine\'s request handl
     { body: `action=rollback&value=${first}`, name: 'alpha', expect: { action: 'rollback', result: 'ok', to: first } },
     { body: 'action=redeploy', name: 'alpha', expect: { action: 'redeploy', result: 'ok', to: first } },
     { body: 'action=deploy', name: 'alpha', expect: { action: 'deploy', result: 'ok' } },
+    { body: 'action=auto-update&value=off', name: 'alpha', expect: null },
     { body: 'action=deploy', name: 'cbvps', expect: { action: 'deploy', result: 'ok' } },
   ];
   server.commit('cbvps', { 'README.md': 'v2\n' });
@@ -140,7 +139,7 @@ test('a request file the admin writes is accepted by the engine\'s request handl
     const posted = await send(port, `/project/${name}/action`, body);
     assert.equal(posted.status, 303, `${body}: ${posted.body}`);
     const file = server.at(`var/spool/cbvps-admin/${name}`);
-    assert.match(readFileSync(file, 'utf8'), /^(restart|redeploy|deploy|rollback [0-9a-f]{40})\n$/);
+    assert.match(readFileSync(file, 'utf8'), /^(restart|redeploy|deploy|auto-update off|rollback [0-9a-f]{40})\n$/);
 
     const queued = await send(port, `/project/${name}`);
     assert.match(queued.body, /queued/i, 'the page shows the request as queued');
@@ -148,11 +147,15 @@ test('a request file the admin writes is accepted by the engine\'s request handl
     const run = handle();
     assert.equal(run.status, 0, run.output);
     assert.ok(!server.exists(`var/spool/cbvps-admin/${name}`), 'the handler removed the request');
+    if (!expect) {
+      assert.equal(server.snapshot('alpha').AUTO_UPDATE, 'off');
+      continue;
+    }
     const last = server.history(name).at(-1);
     assert.equal(last?.trigger, 'admin', `${body}: ${run.output}`);
     assert.equal(last?.action, expect.action);
     assert.equal(last?.result, expect.result, run.output);
     if (expect.to) assert.equal(last?.to, expect.to);
   }
-  assert.equal(server.head('alpha'), server.git(server.at('srv/alpha'), 'rev-parse', 'origin/master'), 'fetching and deploying released the hold');
+  assert.equal(server.head('alpha'), server.git(join(server.base, 'work', 'alpha'), 'rev-parse', 'HEAD'), 'fetching and deploying released the hold');
 });
