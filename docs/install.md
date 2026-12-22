@@ -84,7 +84,7 @@ v1 is cbvps before it had release folders: projects with `deploy/site.conf` and 
 6. Each project with an `app.conf` moves to release folders by itself, at its next pass. Its port, branch and password come from what v1 had. If the new release isn't healthy, the old one goes on as it was
 7. `cbvps doctor`. Later, when all is well: delete `/srv/<name>/before-releases/` and each project's `deploy/site.conf` and `deploy/files/`
 
-**To go back** before a project has moved: revert the merge on `master` is not enough, since v1's engine is gone from the server; copy it back first with `git -C /srv/cbvps show <old commit>:engine/deploy.sh | sudo tee /usr/local/lib/cbvps/deploy.sh >/dev/null`, then revert.
+**To go back** before step 5: v1's engine is gone from the server, so reverting the merge is not enough. First copy the engine back: `git -C /srv/cbvps show <old commit>:engine/deploy.sh | sudo tee /usr/local/lib/cbvps/deploy.sh >/dev/null`. Then revert the merge on `master`.
 
 ## 6. A Production Server
 Another server, installed the same way, with `ENVIRONMENT=production`, `BACKUP_TARGET` and `ALERT_URL`. Nothing on it is hidden from search engines, and auto update is off until you turn it on.

@@ -12,8 +12,9 @@ RELEASE= PREVIOUS=
 WAS_RUNNING= MIGRATED= RESTARTED=
 # The branch's commit this deploy is of: the exit trap records how it went.
 RECORD=
-# The hook that is running, for the exit trap to stop when the engine itself is stopped.
+# The hook that is running, for the exit trap to stop when the engine itself is stopped, and what its unit is called.
 HOOK_PID=
+HOOK_UNIT=cbvps-hook
 # A temporary folder with the rendered files.
 RENDERED=
 
@@ -198,13 +199,20 @@ prepare_repo() {
   own "root:root" "$DIR" "$DIR/releases"
   chmod 700 "$CACHE"
   own "$NAME:$NAME" "$CACHE"
-  if [[ ! -d $REPO_DIR ]]; then
-    mkdir "$REPO_DIR"
+  # HEAD is the last thing git init needs to have made: without it a run was cut off, and init finishes it.
+  if [[ ! -f $REPO_DIR/HEAD ]]; then
+    mkdir -p "$REPO_DIR"
     own "$NAME:$NAME" "$REPO_DIR"
-    as_account git init --quiet --bare "$REPO_DIR"
-    git_p config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
+    as_account env HOME="$DIR" git init --quiet --bare "$REPO_DIR"
   fi
-  if [[ $(git_p config remote.origin.url || true) != "$REPO" ]]; then git_p config remote.origin.url "$REPO"; fi
+  # This runs under the deploy lock, so a lock of git's that is still here was left by one that was killed.
+  local left
+  while IFS= read -r -d '' left; do remove_path "$left"; done \
+    < <(find "$REPO_DIR" -name objects -prune -o -type f -name '*.lock' -print0)
+  if [[ $(git_p config remote.origin.url || true) != "$REPO" ]]; then
+    git_p config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
+    git_p config remote.origin.url "$REPO"
+  fi
   if [[ -f $ROOT/etc/$NAME/deploy_key ]] && ! git_p config core.sshCommand >/dev/null; then
     git_p config core.sshCommand "$(ssh_command "$NAME")"
   fi
@@ -217,7 +225,7 @@ ssh_command() {
 
 # Gives up after FETCH_TIMEOUT, and never asks for a password.
 fetch_project() {
-  as_account env GIT_TERMINAL_PROMPT=0 timeout "$FETCH_TIMEOUT" git --git-dir="$REPO_DIR" fetch --quiet --prune origin
+  as_account_for "$FETCH_TIMEOUT" env HOME="$DIR" GIT_TERMINAL_PROMPT=0 git --git-dir="$REPO_DIR" fetch --quiet --prune origin
 }
 
 # ---- Checks (H15) --------------------------------------------------------------------------------------------------
@@ -284,17 +292,22 @@ build_release() {
   chmod 750 "$top"
   own "$NAME:$NAME" "$top"
   # Through an index of its own; not `git archive`, which leaves out what .gitattributes says to.
-  local -a git=(as_account env GIT_INDEX_FILE="$CACHE/index" git --git-dir="$REPO_DIR" --work-tree="$top")
+  local -a git=(as_account env HOME="$DIR" GIT_INDEX_FILE="$REPO_DIR/cbvps-index" git --git-dir="$REPO_DIR" --work-tree="$top")
   "${git[@]}" read-tree "$commit"
   "${git[@]}" checkout-index --all --force --quiet
+  # What the engine reads of a release later, it reads from these (running_file).
+  local kept=$STATE/release/$RELEASE
+  mkdir -p "$kept"
+  git_p show "$commit:deploy/app.conf" >"$kept/app.conf"
+  git_p show "$commit:.env.example" >"$kept/env.example" 2>/dev/null || true
   STEP=install
   if [[ -f $top/deploy/hooks/install ]]; then say "Installing"; fi
   run_hook install "$top" "${PREVIOUS%-*}" "$commit" || refuse "The install hook failed."
   STEP='test'
   if [[ -f $top/deploy/hooks/test ]]; then say "Testing"; fi
   run_hook test "$top" "${PREVIOUS%-*}" "$commit" || refuse "The tests failed."
-  # From here it is root's, so nothing the project runs can change what runs. Its account can read it, and Caddy too
-  # when the project is static.
+  # From here it is root's, so nothing the project runs can change what runs, and nothing its hooks started still runs
+  # (in_project). Its account can read it, and Caddy too when the project is static.
   if [[ -z $ROOT ]]; then chown -hR "root:$NAME" "$top"; fi
   if [[ -n $STATIC ]]; then
     chmod -R a+rX,go-w,ug-s "$top"
@@ -324,8 +337,13 @@ check_public() {
 drop_unfinished() {
   local left
   left=$(marker "$STATE/building")
-  if [[ $left =~ $RELEASE_PATTERN ]]; then remove_path "$DIR/releases/$left"; fi
+  if [[ $left =~ $RELEASE_PATTERN ]]; then remove_release "$left"; fi
   if [[ -f $STATE/building ]]; then remove_path "$STATE/building"; fi
+}
+
+remove_release() {
+  remove_path "$DIR/releases/$1"
+  remove_path "$STATE/release/$1"
 }
 
 # Keeps the newest KEEP_RELEASES and the current one.
@@ -333,7 +351,7 @@ prune_releases() {
   local release current
   current=$(current_release)
   for release in $(releases | head -n -"$KEEP_RELEASES"); do
-    if [[ $release != "$current" ]]; then remove_path "$DIR/releases/$release"; fi
+    if [[ $release != "$current" ]]; then remove_release "$release"; fi
   done
 }
 
@@ -352,10 +370,13 @@ switch_to() {
 # Notes down on the disk what the switch replaces, before anything changes, so it can be undone after a power cut too.
 #   $1 the commit that was deployed, $2 the one being deployed
 begin_switch() {
+  # The whole release, before anything points to it.
+  on_disk -f "$DIR/releases/$RELEASE"
   begin_install "$STATE/replaced"
   if [[ -f $STATE/installed ]]; then cp "$STATE/installed" "$SAVED/installed"; else : >"$SAVED/installed"; fi
   printf '%s\n' "PREVIOUS=$PREVIOUS" "RELEASE=$RELEASE" "FROM=$1" "TO=$2" "WAS_RUNNING=$WAS_RUNNING" \
     "MIGRATED=$MIGRATED" "ROLLBACK_AFTER_MIGRATE=$ROLLBACK_AFTER_MIGRATE" "MODE=$MODE" >"$STATE/pending.new"
+  on_disk "$SAVED/installed" "$STATE/pending.new"
   mv -f "$STATE/pending.new" "$STATE/pending"
 }
 
@@ -367,7 +388,16 @@ install_rendered() {
   render_project "$RENDERED"
   mapfile -t INSTALLED < <(cd "$RENDERED" && find etc -type f | LC_ALL=C sort)
   mapfile -t old <"$SAVED/installed"
-  for rel in "${INSTALLED[@]}"; do install_one "$RENDERED/$rel" "$rel" 644; done
+  # For settle_pending, which can't render them again.
+  printf '%s\n' "${INSTALLED[@]}" >"$SAVED/installing"
+  for rel in "${INSTALLED[@]}"; do
+    # A site with a password holds its hash, which is Caddy's to read and no other project's.
+    if [[ $rel == etc/caddy/* && -n $PRIVATE_USER ]]; then
+      install_one "$RENDERED/$rel" "$rel" 640 caddy
+    else
+      install_one "$RENDERED/$rel" "$rel" 644
+    fi
+  done
   for rel in "${old[@]}"; do
     if [[ -z $rel ]] || ! own_file "$rel" || printf '%s\n' "${INSTALLED[@]}" | grep -xF -- "$rel" >/dev/null; then continue; fi
     remove_one "$rel"
@@ -428,14 +458,14 @@ go_back() {
       warn "Back on the release before, but it isn't healthy either. See: journalctl -u $NAME -n 50"
     fi
   fi
-  if [[ -n $RELEASE && $RELEASE != "$PREVIOUS" && $MODE != rollback ]]; then remove_path "$DIR/releases/$RELEASE"; fi
+  if [[ -n $RELEASE && $RELEASE != "$PREVIOUS" && $MODE != rollback ]]; then remove_release "$RELEASE"; fi
 }
 
 # Sets HEALTH_PATH to the old release's. Returns 1 when it was static.
 old_health() {
   local conf
   if [[ -n $PREVIOUS ]]; then
-    conf=$(cat "$DIR/current/deploy/app.conf" 2>/dev/null)
+    conf=$(running_file "$NAME" app.conf)
     if [[ -z $(conf_value "$conf" START) ]]; then return 1; fi
     HEALTH_PATH=$(conf_value "$conf" HEALTH_PATH)
     HEALTH_PATH=${HEALTH_PATH:-/healthz}
@@ -462,20 +492,24 @@ settle_pending() {
   done
   trap on_exit EXIT
   SAVED=$STATE/replaced
-  RESTARTED=1
   begin_action deploy "$(conf_value "$pending" FROM)" "$(conf_value "$pending" TO)"
   if [[ $MODE == auto || $MODE == manual ]]; then RECORD=$TO; fi
   say "The last deploy, of ${TO:0:7}, was cut off while it was switching."
   STEP=files
   if [[ $(current_release) != "$RELEASE" ]]; then refuse "It hadn't switched yet."; fi
+  # Every file was in place before the switch. What came after may not have happened: it all happens again.
+  RESTARTED=1
+  mapfile -t INSTALLED <"$SAVED/installing"
+  mapfile -t CHANGED <"$SAVED/changed"
+  finish_install || exit 1
+  enable_units "${INSTALLED[@]}"
+  cp "$SAVED/installing" "$STATE/installed"
   STEP=health
-  read_app_conf "$(cat "$DIR/current/deploy/app.conf")"
+  read_app_conf "$(running_file "$NAME" app.conf)"
   if [[ -z $STATIC ]]; then
-    systemctl daemon-reload
     restart_service
     if ! healthy; then refuse "The new release isn't healthy."; fi
   fi
-  systemctl reload-or-restart caddy
   finish_switch
   say "It is up and healthy, so it stays."
 }
@@ -541,20 +575,25 @@ with_env() {
 }
 
 # Runs a command as the project's account with what the app gets (projects.md §2) and the deploy's values, for
-# HOOK_TIMEOUT at most. It runs in the background and is waited for, since bash acts on a signal while it waits but not
-# while a command runs in front. The lock is closed to it (take_lock).
+# HOOK_TIMEOUT at most. In a unit of its own, so systemd ends everything it started when it ends: nothing is left to
+# change the release once it is root's, or to hold up the engine. It gets the app's limit on ports, and not the clone:
+# what it wrote there, git would act on. It runs in the background and is waited for, since bash acts on a signal while
+# it waits but not while a command runs in front. The lock is closed to it (take_lock).
 #   $1 the folder, $2 DEPLOY_FROM, $3 DEPLOY_TO, then the command
 in_project() {
-  local folder=$1 from=$2 to=$3 status=0
+  local folder=$1 from=$2 to=$3 status=0 started=$SECONDS line
   shift 3
-  (
-    cd "$folder" || exit 1
-    exec setpriv --reuid="$NAME" --regid="$NAME" --init-groups --reset-env -- \
-      env HOME="$CACHE" PORT="$PORT" HOST=127.0.0.1 DATA_DIR="$DATA" \
-      DEPLOY_FROM="$from" DEPLOY_TO="$to" KEEP_BACKUPS="$KEEP_BACKUPS" \
-      timeout --kill-after=30 "$HOOK_TIMEOUT" \
-      bash -c "$(declare -f with_env); with_env \"\$@\"" with-env "$ENV_FILE" "$@" </dev/null 9>&-
-  ) &
+  local -a limits=()
+  while read -r line; do limits+=(-p "$line"); done < <(listen_limits)
+  # One that a killed engine left would keep the name.
+  systemctl stop "$HOOK_UNIT-$NAME.service" 2>/dev/null || true
+  systemd-run --quiet --wait --pipe --collect --expand-environment=no --unit="$HOOK_UNIT-$NAME" \
+    --description="A hook of $NAME's deploy" -p Type=exec -p User="$NAME" -p Group="$NAME" -p WorkingDirectory="$folder" \
+    -p RuntimeMaxSec="$HOOK_TIMEOUT" -p TimeoutStopSec=10 -p NoNewPrivileges=yes -p PrivateTmp=yes -p PrivateDevices=yes \
+    -p ProtectHome=yes -p ProtectProc=invisible -p InaccessiblePaths="$REPO_DIR" "${limits[@]}" -- \
+    env HOME="$CACHE" PORT="$PORT" HOST=127.0.0.1 DATA_DIR="$DATA" \
+    DEPLOY_FROM="$from" DEPLOY_TO="$to" KEEP_BACKUPS="$KEEP_BACKUPS" \
+    bash -c "$(declare -f with_env); with_env \"\$@\"" with-env "$ENV_FILE" "$@" </dev/null 9>&- &
   HOOK_PID=$!
   wait "$HOOK_PID" || status=$?
   # While things are put back (keep_going), a signal ends the wait but not the hook: wait for it again.
@@ -563,7 +602,7 @@ in_project() {
     wait "$HOOK_PID" || status=$?
   done
   HOOK_PID=
-  if [[ $status -eq 124 || $status -eq 137 ]]; then
+  if [[ $status -ne 0 ]] && ((SECONDS - started >= HOOK_TIMEOUT)); then
     warn "The hook was stopped: it took longer than $HOOK_TIMEOUT seconds."
   fi
   return "$status"
@@ -572,6 +611,7 @@ in_project() {
 # Stops the hook that was running when the engine was stopped.
 stop_hook() {
   if [[ -z $HOOK_PID ]]; then return 0; fi
+  systemctl stop "$HOOK_UNIT-$NAME.service" 2>/dev/null || true
   kill -TERM "$HOOK_PID" 2>/dev/null || true
   wait "$HOOK_PID" 2>/dev/null || true
   HOOK_PID=
@@ -583,7 +623,8 @@ healthy() {
   for ((attempt = 1; attempt <= HEALTH_TRIES; attempt++)); do
     # Quiet: the first tries usually come before the app is listening.
     code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "$url" || true)
-    if [[ $code == 200 ]]; then return 0; fi
+    # Its own answer, not that of something else on the port while it can't start.
+    if [[ $code == 200 ]] && systemctl is-active --quiet "$NAME.service"; then return 0; fi
     sleep 0.5
   done
   return 1
@@ -647,7 +688,11 @@ remove_installed() {
   for rel in "${old[@]}"; do
     if [[ -n $rel ]] && own_file "$rel"; then remove_one "$rel"; fi
   done
-  finish_install
+  if ! finish_install; then
+    restore_install
+    if [[ ! -f $STATE/parked && -f $ROOT/etc/systemd/system/$NAME.service ]]; then restart_service || true; fi
+    refuse "It is still there, as it was."
+  fi
   keep_install
   : >"$STATE/installed"
 }
@@ -663,17 +708,30 @@ confirm_remove() {
   fi
 }
 
-# `deploy <name> --remove` (H20): the final copy comes first, so a failure there removes nothing.
+#   $1 the folder
+final_copy() {
+  mkdir -p "$1" && chmod 700 "$1" || return 1
+  if [[ -d $DATA ]]; then cp -a "$DATA" "$1/data" || return 1; fi
+  if [[ -f $ENV_FILE ]]; then cp -a "$ENV_FILE" "$1/env" || return 1; fi
+  if [[ -f $PROJECT_CONF ]]; then cp -a "$PROJECT_CONF" "$1/project.conf" || return 1; fi
+}
+
+# `deploy <name> --remove` (H20): the final copy comes first, so a failure there removes nothing. The app is stopped for
+# it, so the copy is whole and nothing is written after it.
 remove_project() {
   set_project "$1"
   local final path
   final=$ROOT/root/$NAME-final-$(date -u +%Y%m%dT%H%M%SZ)
   say "Final copy: ${final#"$ROOT"}"
-  mkdir -p "$final"
-  chmod 700 "$final"
-  if [[ -d $DATA ]]; then cp -a "$DATA" "$final/data"; fi
-  if [[ -f $ENV_FILE ]]; then cp -a "$ENV_FILE" "$final/env"; fi
-  if [[ -f $PROJECT_CONF ]]; then cp -a "$PROJECT_CONF" "$final/project.conf"; fi
+  local -a units=()
+  mapfile -t units < <(project_units)
+  if [[ ${#units[@]} -gt 0 ]]; then systemctl stop "${units[@]}"; fi
+  if ! final_copy "$final"; then
+    for path in "${units[@]}"; do
+      if [[ $path == "$NAME.service" || $path == *.timer ]]; then systemctl start "$path" || true; fi
+    done
+    refuse "The final copy failed, so nothing was removed."
+  fi
   say "Its units and site"
   mkdir -p "$STATE"
   remove_installed
@@ -681,7 +739,11 @@ remove_project() {
   for path in "$DIR" "$ROOT/etc/$NAME" "$DATA" "$CACHE" "$STATUS_ROOT/$NAME" "$LOG_ROOT/$NAME" "$PROJECT_CONF" "$SPOOL/$NAME"; do
     if [[ -e $path ]]; then remove_path "$path"; fi
   done
-  if getent passwd "$NAME" >/dev/null 2>&1; then userdel "$NAME"; fi
+  if getent passwd "$NAME" >/dev/null 2>&1; then
+    # userdel refuses while anything of the account runs.
+    if pkill -KILL -u "$NAME"; then sleep 1; fi
+    userdel "$NAME"
+  fi
   # Last, under the lock all along: until here the name is still a project, so a run that stopped can be run again.
   local kept
   kept=$(grep -vx -- "$NAME" "$SITES" || true)

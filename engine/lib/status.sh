@@ -110,7 +110,7 @@ write_project_status() {
   release=$(current_release)
   if [[ -n $release ]]; then
     commit=${release%-*}
-    conf=$(cat "$DIR/current/deploy/app.conf" 2>/dev/null || true)
+    conf=$(running_file "$NAME" app.conf)
     title=$(conf_value "$conf" TITLE)
     if [[ -z $(conf_value "$conf" START) ]]; then
       static=1 port=
@@ -140,7 +140,7 @@ write_project_status() {
     "NEEDS=$(one_line <<<"$needs")" "DISK_KB=$(disk_used)" "UPDATED=$(date -u +%Y-%m-%dT%H:%M:%SZ)")" &&
     put_status commits "$commits" &&
     put_status units "$(project_units)" &&
-    put_status settings "$(settings_named "$DIR/current/.env.example")"
+    put_status settings "$(settings_named <<<"$(running_file "$NAME" env.example)")"
 }
 
 # The project's units, its service first.
@@ -151,11 +151,10 @@ project_units() {
   grep -vx -- "$NAME.service" <<<"$list" || true
 }
 
-# Each name in .env.example, and whether the server's env file has it. Never a value.
+# Each name in the .env.example given as input, and whether the server's env file has it. Never a value.
 settings_named() {
   local key value
-  if [[ ! -f $1 ]]; then return 0; fi
-  sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' "$1" 2>/dev/null | sort -u | while read -r key; do
+  sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' | sort -u | while read -r key; do
     # The server gives these itself.
     if [[ $key == PORT || $key == HOST || $key == DATA_DIR ]]; then continue; fi
     if ! grep -qE "^[[:space:]]*$key=" "$ENV_FILE" 2>/dev/null; then
@@ -222,7 +221,7 @@ server_units() {
 # ---- `deploy` alone ------------------------------------------------------------------------------------------------
 
 list_status() {
-  local name
+  local name needs
   NAME=$SERVER_NAME
   if [[ -d $SERVER_DIR/.git ]]; then
     printf '%-14s %s\n' "$NAME" "$(git -C "$SERVER_DIR" log -1 --format='%h %s')"
@@ -242,12 +241,15 @@ list_status() {
     if [[ -n $commit && -d $REPO_DIR ]]; then
       printf '%-14s %s\n' "$name" "$(git_p log -1 --format='%h %s' "$commit" -- 2>/dev/null || echo "${commit:0:7}")"
     else
-      printf '%-14s %s\n' "$name" "${commit:0:7}${commit:-not deployed yet}"
+      local shown=${commit:0:7}
+      printf '%-14s %s\n' "$name" "${shown:-not deployed yet}"
     fi
     if [[ -f $STATE/parked ]]; then note "parked: \`deploy $name\` brings it back"; fi
     if [[ $(auto_update "$name") == off ]]; then note 'auto update is off'; fi
     if [[ -f $STATE/hold ]]; then note "on hold at $(cut -c1-7 "$STATE/hold"): \`deploy $name\` releases it"; fi
     if [[ -f $STATE/failed ]]; then note "failed: $(cut -c1-7 "$STATE/failed")"; fi
+    needs=$(sed -n 's/^NEEDS=//p' "$STATUS_ROOT/$name/snapshot" 2>/dev/null || true)
+    if [[ -n $needs ]]; then note "can't deploy: $needs"; fi
     last_entry
   done
 }

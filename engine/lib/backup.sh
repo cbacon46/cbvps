@@ -84,7 +84,7 @@ backup_hook() {
   release=$(current_release)
   if [[ -z $release ]]; then return 0; fi
   read_project_conf
-  read_app_conf "$(cat "$DIR/current/deploy/app.conf")"
+  read_app_conf "$(running_file "$NAME" app.conf)"
   run_hook backup "$DIR/current" "${release%-*}" "${release%-*}"
 }
 
@@ -125,15 +125,18 @@ restore() {
   remove_path "$from"
   flock -u 9
   # The data may be older than the code: a deploy runs the migrate hook, starts the app and checks its health.
-  if [[ -n $(current_release) ]]; then
-    bash "$SELF" "$name" --current
-  else
-    bash "$SELF" "$name"
+  local how=
+  if [[ -n $(current_release) ]]; then how=--current; fi
+  if ! bash "$SELF" "$name" ${how:+"$how"}; then
+    # It was stopped above, and a deploy that failed before its restart step didn't start it.
+    if [[ -f $ROOT/etc/systemd/system/$name.service ]]; then systemctl start "$name.service" || true; fi
+    refuse "The data is back, but deploying $name with it failed (above). Fix that, then: deploy $name"
   fi
   say "Restored."
 }
 
-# Puts the backup's settings and deploy key in place and has add-site carry on from there.
+# Puts the backup's settings and deploy key in place and has add-site carry on from there, up to the first deploy: an
+# app may need its data to start, so that comes back first.
 #   $1 the folder the backup was fetched to
 add_from_backup() {
   local conf=$1$PROJECT_CONF settings=$1$ROOT/etc/$NAME text
@@ -146,8 +149,15 @@ add_from_backup() {
   say "$NAME isn't on this server: adding it, as the backup says it was."
   mkdir -p "$PROJECTS_DIR"
   cp -a "$settings" "$ROOT/etc/$NAME"
-  install -m 600 "$conf" "$PROJECT_CONF"
   text=$(cat "$conf")
+  local port
+  port=$(conf_value "$text" PORT)
+  if grep -qx -- "$port" <<<"$(taken_ports)"; then port=$(next_port); fi
+  install -m 600 "$conf" "$PROJECT_CONF"
+  if [[ $port != "$(conf_value "$text" PORT)" ]]; then
+    say "Its port is another project's now, so it gets $port."
+    set_project_setting PORT "$port"
+  fi
   echo "$(conf_value "$text" REPO) $(conf_value "$text" BRANCH)" >"$ROOT/etc/$NAME/add-site"
-  bash "$ROOT/usr/local/bin/add-site" "$NAME" "$(conf_value "$text" REPO)" "$(conf_value "$text" BRANCH)"
+  bash "$ROOT/usr/local/bin/add-site" --no-deploy "$NAME" "$(conf_value "$text" REPO)" "$(conf_value "$text" BRANCH)"
 }

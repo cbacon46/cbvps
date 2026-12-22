@@ -88,9 +88,9 @@ After signing in, `next` leads only to a path on this page.
 | Anyone on the internet | Sees a sign-in page. Bodies, headers, times, connections and the service's memory are bounded. Nothing is locked out by failed attempts, so nobody can lock the owner out |
 | A phishing site | Nothing: a passkey answers only its own site |
 | Another site in the owner's browser | Can't send an action (`SameSite`, `Origin`), frame the page or be followed to from `next` |
-| A project's site or app on this server | Its site is a different origin and can't set the cookie. Its app runs as another account, so it opens neither socket and reads neither the logs nor the passkeys |
+| A project's site or app on this server | Its site is a different origin and can't set the cookie. Its app runs as another account, so it opens neither socket, reads neither the logs nor the passkeys, and can't reach the API that would let it change Caddy's sites (host.md H7) |
 | A repo's author, through commit text or hook output | It is escaped, in pages that allow no inline script |
-| Someone with an unlocked, signed-in device | Sees everything; on staging can also do every action but rolling back, parking and changing devices. Those need the passkey's PIN or finger. Remove the device or sign out everywhere, from another one or over SSH |
+| Someone with an unlocked, signed-in device | Sees everything; on staging can also do every action but rolling back, parking and changing devices. Those need the passkey's PIN or finger. Remove the device or sign out everywhere, from another one or over SSH; either also ends a link made before |
 | Whoever takes over the page's process | Can ask the engine for anything in A9, read the logs, and add a passkey. Not root, and nothing outside those requests. The two services share an account, so taking over either is the same |
 | Whoever has the SSH key | Has the server already |
 

@@ -19,6 +19,9 @@ done
 
 main() {
   if [[ -z $ROOT && $EUID -ne 0 ]]; then exec sudo "$0" "$@"; fi
+  # Internal, for a restore (backup.sh): it puts the data back before it deploys.
+  local deploys=1
+  if [[ ${1:-} == --no-deploy ]]; then deploys=; shift; fi
   if [[ $# -lt 2 || $# -gt 3 ]]; then
     echo 'Usage: add-site <name> <git-url> [branch]   e.g. add-site shop git@github.com:owner/shop.git' >&2
     exit 1
@@ -88,6 +91,7 @@ main() {
   mkdir -p "$(dirname "$SITES")"
   if ! is_site "$name"; then echo "$name" >>"$SITES"; fi
   remove_path "$started"
+  if [[ -z $deploys ]]; then return 0; fi
   echo '4. First deploy'
   local deployed=0
   bash "$ENGINE" "$name" || deployed=$?
@@ -109,7 +113,7 @@ main() {
 
 # A git command that only reads the remote, as the project's account and with its key.
 read_remote() {
-  as_account env GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="$(ssh_command "$NAME")" timeout 30 git "$@"
+  as_account_for 30 env HOME="$DIR" GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="$(ssh_command "$NAME")" git "$@"
 }
 
 can_read() { read_remote ls-remote --heads "$url" >/dev/null 2>&1; }

@@ -4,7 +4,7 @@
 // Linux only.
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { readdirSync, symlinkSync } from 'node:fs';
+import { readdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ENGINE, FakeServer } from './support/FakeServer.js';
 
@@ -66,6 +66,7 @@ test('without deploy/app.conf nothing is deployed; the timer says so in the stat
   const run = server.deploy('--auto');
   assert.doesNotMatch(run.output, /app\.conf/);
   assert.match(server.snapshot('alpha').NEEDS, /has no deploy\/app\.conf/);
+  assert.match(server.deploy().stdout, /^alpha +not deployed yet\n +can't deploy: .*has no deploy\/app\.conf/m);
   assert.match(server.deploy('alpha').stderr, /has no deploy\/app\.conf/);
 });
 
@@ -200,12 +201,12 @@ test('--restart restarts the service and checks it, and nothing else', { skip },
   const first = server.addProject('alpha');
   const run = server.deploy('alpha', '--restart');
   assert.equal(run.status, 0, run.output);
-  assert.deepEqual(run.log.filter((line) => /^(systemctl|curl|hook)/.test(line)), ['systemctl reset-failed --quiet alpha.service', 'systemctl restart alpha.service', 'curl http://127.0.0.1:3101/healthz']);
+  assert.deepEqual(run.log.filter((line) => /^(systemctl|curl|hook)/.test(line)), ['systemctl reset-failed --quiet alpha.service', 'systemctl restart alpha.service', 'curl http://127.0.0.1:3101/healthz', 'systemctl is-active --quiet alpha.service']);
   assert.equal(server.history('alpha').at(-1)?.action, 'restart');
   server.healthFails(true);
   assert.equal(server.deploy('alpha', '--restart').status, 1);
   assert.equal(server.head('alpha'), first);
-  server.addProject('page', { static: true });
+  server.addProject('page', { port: 3102, static: true });
   assert.match(server.deploy('page', '--restart').stderr, /is static/);
 });
 
@@ -267,6 +268,35 @@ test('removing a project asks for its name, keeps a final copy, and takes everyt
   assert.ok(run.log.includes('userdel alpha'));
   assert.equal(server.read('etc/cbvps/sites'), 'beta\n');
   assert.ok(server.exists('srv/beta/current/server.js'));
+});
+
+test('removing stops the app before the final copy, and a copy that fails removes nothing', { skip }, () => {
+  server.addProject('alpha');
+  server.write('var/lib/alpha/data.db', 'data');
+  writeFileSync(join(server.bin, 'cp'), '#!/bin/sh\ncase "$*" in *-final-*) exit 1 ;; esac\nexec /bin/cp "$@"\n', { mode: 0o755 });
+  const run = server.runScript(ENGINE, ['alpha', '--remove'], { input: 'alpha\n' });
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /nothing was removed/);
+  assert.ok(server.exists('srv/alpha/current') && server.exists('etc/caddy/sites/alpha.caddy'));
+  const [stop, start] = ['systemctl stop alpha.service', 'systemctl start alpha.service'].map((line) => run.log.indexOf(line));
+  assert.ok(stop >= 0 && start > stop, run.log.join('\n'));
+});
+
+test('parking while the Caddy config is broken leaves the project up', { skip }, () => {
+  server.addProject('alpha');
+  server.write('etc/caddy/sites/other.caddy', 'invalid-directive\n');
+  const run = server.deploy('alpha', '--park');
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /still there, as it was/);
+  assert.ok(server.exists('etc/systemd/system/alpha.service') && server.exists('etc/caddy/sites/alpha.caddy'));
+  assert.ok(run.log.includes('systemctl restart alpha.service'), 'taking its files away had stopped it');
+  assert.equal(server.snapshot('alpha').PARKED, '');
+});
+
+test('two projects can\'t have one port', { skip }, () => {
+  server.addProject('alpha');
+  server.addProject('beta', { deploy: false });
+  assert.match(server.deploy('beta').stderr, /both say PORT=3101/);
 });
 
 test('`deploy` lists the projects; an unknown name or option is refused', { skip }, () => {

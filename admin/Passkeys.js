@@ -130,6 +130,12 @@ export function passkeyStore(paths) {
   /** @param {string} token */
   const linkFile = (token) => join(folder.links, `${handleOf(token)}.json`);
 
+  /** Makes every link that hasn't been used worthless. */
+  const dropLinks = async () => {
+    await ensure(folder.links);
+    for (const file of await readdir(folder.links)) await rm(join(folder.links, file), { force: true });
+  };
+
   return {
     get,
     list,
@@ -165,6 +171,8 @@ export function passkeyStore(paths) {
     remove: (handle, { keepLast }) => inTurn(async () => {
       if (!(await get(handle))) return 'gone';
       if (keepLast && (await list()).length <= 1) return 'last';
+      // First, so whoever holds the device can't come back with a link they made on it.
+      await dropLinks();
       await rm(join(folder.passkeys, `${handle}.json`), { force: true });
       await rm(join(folder.used, `${handle}.json`), { force: true });
       return 'removed';
@@ -192,8 +200,7 @@ export function passkeyStore(paths) {
      */
     makeLink: (now) => inTurn(async () => {
       const token = randomBytes(32).toString('base64url');
-      await ensure(folder.links);
-      for (const file of await readdir(folder.links)) await rm(join(folder.links, file), { force: true });
+      await dropLinks();
       await put(linkFile(token), JSON.stringify({ expires: now + LINK_MS }), true);
       return token;
     }),
@@ -212,7 +219,10 @@ export function passkeyStore(paths) {
       }
     },
 
-    signOutAll: () => inTurn(() => put(signedOut, randomBytes(16).toString('hex'))),
+    signOutAll: () => inTurn(async () => {
+      await dropLinks();
+      await put(signedOut, randomBytes(16).toString('hex'));
+    }),
   };
 
   /** @param {unknown} token @param {number} now */

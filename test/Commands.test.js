@@ -214,6 +214,17 @@ test('restoring a project brings its data back and keeps what it replaces', { sk
   assert.match(command('cbvps', ['restore', 'nothere']).output, /nothere: Fetching/);
 });
 
+test('a restore whose deploy fails says so, and starts the app again', { skip }, () => {
+  backups();
+  server.addProject('alpha', { files: { 'deploy/hooks/test': 'if [ -e "$DATA_DIR/broken" ]; then exit 1; fi\n' } });
+  server.write('var/lib/alpha/broken', '');
+  command('cbvps', ['backup']);
+  const run = command('cbvps', ['restore', 'alpha']);
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /The data is back, but deploying alpha with it failed/);
+  assert.ok(run.log.lastIndexOf('systemctl start alpha.service') > run.log.indexOf('systemctl stop alpha.service'));
+});
+
 test('a project that is gone from the server is added again from its backup, with its settings and key', { skip }, () => {
   const target = backups();
   server.addOrigin('shop');
@@ -230,7 +241,9 @@ test('a project that is gone from the server is added again from its backup, wit
     server.installEngine();
     server.hostConf({ BACKUP_TARGET: target });
     server.write('etc/cbvps/backup.env', 'RESTIC_PASSWORD=opensesame\n');
-    server.addOrigin('shop');
+    // It needs its data to start, and its port is taken here.
+    server.addOrigin('shop', { files: { 'deploy/hooks/test': 'test -e "$DATA_DIR/data.db"\n' } });
+    server.addProject('blog', { port: 3001 });
     // The stand-in keeps full paths: move them under the new server's root, as a real server's would be the same.
     const from = join(target, 'project-shop');
     const inner = join(from, old.root);
@@ -243,7 +256,8 @@ test('a project that is gone from the server is added again from its backup, wit
     assert.equal(server.read('etc/shop/env'), 'SECRET=kept\n');
     assert.equal(server.read('etc/shop/deploy_key'), key);
     assert.equal(server.head('shop').length, 40);
-    assert.equal(server.read('etc/cbvps/sites'), 'shop\n');
+    assert.equal(server.read('etc/cbvps/sites'), 'blog\nshop\n');
+    assert.match(server.read('etc/cbvps/projects/shop.conf'), /^PORT=3002$/m);
   } finally {
     old.remove();
     rmSync(target, { recursive: true, force: true });

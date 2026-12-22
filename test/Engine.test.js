@@ -3,7 +3,7 @@
 // Linux only.
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { FakeServer } from './support/FakeServer.js';
 
@@ -178,16 +178,17 @@ test('a Caddy config that doesn\'t validate puts every file back, and restarts n
  * Leaves things as a power cut between the switch and the health check would: the engine is gone at once, with no
  * chance to tidy up. (The stand-in ends its own parent, the engine under test.)
  */
-function cutOff() {
+function cutOff({ command = 'systemctl', when = '[ "$1" = restart ]', switched = true, files = {} } = {}) {
   const first = server.addProject('alpha');
   const release = server.current('alpha');
-  const second = server.commit('alpha', { 'deploy/app.conf': appConf('alpha', 'MEMORY=1G\n') });
-  writeFileSync(join(server.bin, 'systemctl'), `#!/bin/sh
-echo "systemctl $*" >>"$CBVPS_TEST_LOG"
-if [ "$1" = restart ] && [ ! -e "$CBVPS_TEST_STATE/cut" ]; then touch "$CBVPS_TEST_STATE/cut"; kill -KILL $PPID; fi
-`);
+  const second = server.commit('alpha', { 'deploy/app.conf': appConf('alpha', 'MEMORY=1G\nJOB_TICK=daily | node tick.js\n'), ...files });
+  writeFileSync(join(server.bin, command), `#!/bin/sh
+echo "${command} $*" >>"$CBVPS_TEST_LOG"
+if ${when} && [ ! -e "$CBVPS_TEST_STATE/cut" ]; then touch "$CBVPS_TEST_STATE/cut"; kill -KILL $PPID; fi
+if [ ${command} != systemctl ]; then exec /bin/${command} "$@"; fi
+`, { mode: 0o755 });
   server.deploy('alpha');
-  assert.equal(server.head('alpha'), second);
+  assert.equal(server.head('alpha'), switched ? second : first);
   assert.ok(server.exists('var/lib/cbvps/state/alpha/pending'));
   return { first, second, release };
 }
@@ -211,3 +212,71 @@ test('a deploy cut off while switching is settled by the next pass: anything els
   assert.equal(server.snapshot('alpha').FAILED, second);
 });
 
+test('cut off before the units were turned on, they are turned on, and known to be the project\'s', { skip }, () => {
+  cutOff({ when: '[ "$1" = daemon-reload ]' });
+  const run = server.deploy('--auto');
+  assert.equal(server.history('alpha').at(-1)?.result, 'ok', run.output);
+  for (const line of ['systemctl enable --quiet alpha.service', 'systemctl enable --quiet alpha.job-tick.timer']) assert.ok(run.log.includes(line), line);
+  assert.match(server.read('var/lib/cbvps/state/alpha/installed'), /alpha\.job-tick\.timer/);
+});
+
+test('cut off before the switch, everything goes back, whatever the migrate hook did', { skip }, () => {
+  const { first } = cutOff({ command: 'ln', when: 'true', switched: false, files: LOG_MIGRATE });
+  assert.match(server.read('etc/systemd/system/alpha.service'), /MemoryMax=1G/, 'the new unit was in place already');
+  const run = server.deploy('--auto');
+  assert.equal(server.head('alpha'), first, run.output);
+  assert.match(server.read('etc/systemd/system/alpha.service'), /MemoryMax=512M/);
+  assert.ok(!server.exists('etc/systemd/system/alpha.job-tick.timer'));
+});
+
+test('what a power cut leaves of git doesn\'t stop later deploys', { skip }, () => {
+  mkdirSync(server.at('srv/alpha/repo'), { recursive: true });
+  server.addProject('alpha');
+  for (const lock of ['cbvps-index.lock', 'config.lock', 'packed-refs.lock']) server.write(`srv/alpha/repo/${lock}`, '');
+  const second = server.commit('alpha', { a: '1\n' });
+  const run = server.deploy('--auto');
+  assert.equal(server.head('alpha'), second, run.output);
+});
+
+// ---- What a project could do to the engine -------------------------------------------------------------------------
+
+test('hooks run in a unit of their own: ended with all they started, on no other project\'s port, away from the clone', { skip }, () => {
+  server.addProject('alpha', { files: { 'deploy/hooks/install': 'true\n' }, deploy: false });
+  const run = server.deploy('alpha');
+  const line = run.log.find((entry) => entry.startsWith('systemd-run ')) ?? '';
+  for (const part of ['--wait --pipe --collect --expand-environment=no', '-p User=alpha', '-p RuntimeMaxSec=600', '-p NoNewPrivileges=yes',
+    '-p SocketBindAllow=tcp:3101 -p SocketBindDeny=tcp:1-32767', '-p InaccessiblePaths=']) assert.ok(line.includes(part), `${part} in ${line}`);
+  assert.match(server.read('etc/systemd/system/alpha.service'), /^SocketBindAllow=tcp:3101\nSocketBindDeny=tcp:1-32767$/m);
+});
+
+test('files a hook swaps for a pipe or a link in the release fool nobody', { skip }, () => {
+  server.write('etc/secret', 'TITLE=leaked\nLEAKED_NAME=x\n');
+  server.addProject('alpha', { files: {
+    '.env.example': 'GREETING=\n',
+    'deploy/hooks/install': `rm deploy/app.conf .env.example\nmkfifo deploy/app.conf\nln -s "${server.at('etc/secret')}" .env.example\n`,
+  } });
+  server.addProject('beta', { port: 3102 });
+  const second = server.commit('beta', { a: '1\n' });
+  const run = server.deploy('--auto');
+  assert.equal(server.head('beta'), second, run.output);
+  assert.equal(server.read('var/lib/cbvps/status/alpha/settings'), 'GREETING\tset\n');
+  assert.equal(server.snapshot('alpha').TITLE, 'The alpha');
+  assert.equal(server.deploy('alpha', '--restart').status, 0);
+});
+
+test('an answer on the port doesn\'t count while the service itself isn\'t running', { skip }, () => {
+  const first = server.addProject('alpha');
+  server.commit('alpha', { a: '1\n' });
+  writeFileSync(join(server.bin, 'systemctl'), `#!/bin/sh
+if [ "$1" = is-active ] && ! readlink "$CBVPS_ROOT/srv/alpha/current" | grep -q ${first}; then exit 3; fi
+`);
+  assert.equal(server.deploy('alpha').status, 1);
+  assert.equal(server.head('alpha'), first);
+});
+
+test('a site with a password is Caddy\'s to read, not everyone\'s', { skip }, () => {
+  server.addProject('alpha', { settings: { PRIVATE_USER: 'me', PRIVATE_HASH: '$2a$14$some.hash' } });
+  server.addProject('beta', { port: 3102 });
+  assert.equal(statSync(server.at('etc/caddy/sites/alpha.caddy')).mode & 0o777, 0o640);
+  assert.equal(statSync(server.at('etc/caddy/sites/beta.caddy')).mode & 0o777, 0o644);
+});

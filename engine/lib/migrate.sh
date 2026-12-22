@@ -84,9 +84,9 @@ retire_legacy() {
   say "Moved over to releases. Its old code is in ${old#"$ROOT"}; delete it once you don't miss it."
 }
 
-# The lowest port from FIRST_PORT that no project has, listening or not.
-next_port() {
-  local taken port=$FIRST_PORT name
+# Every port a project has, listening or not, or something listens on. One per line.
+taken_ports() {
+  local taken name
   taken=$(sed -n 's/^PORT=//p' "$PROJECTS_DIR"/*.conf 2>/dev/null || true)
   # v1 projects that aren't moved over yet.
   for name in $(site_names 2>/dev/null); do
@@ -95,6 +95,13 @@ next_port() {
     fi
   done
   taken+=$'\n'$(ss -Hltn 2>/dev/null | awk '{ sub(/.*:/, "", $4); print $4 }' || true)
+  echo "$taken"
+}
+
+# The lowest port from FIRST_PORT that is free.
+next_port() {
+  local taken port=$FIRST_PORT
+  taken=$(taken_ports)
   while grep -qx "$port" <<<"$taken"; do port=$((port + 1)); done
   echo "$port"
 }

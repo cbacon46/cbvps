@@ -83,8 +83,13 @@ get_cbvps() {
       ;;
   esac
   mkdir -p "$(dirname "$DIR")"
-  git clone --quiet --no-checkout "$REPO_URL" "$DIR"
-  git -C "$DIR" checkout --quiet --detach "$version"
+  # Under another name until it is whole, so a run that was cut off is started over.
+  local new
+  new=$(mktemp -d "$DIR.XXXXXX")
+  git clone --quiet --no-checkout "$REPO_URL" "$new"
+  git -C "$new" checkout --quiet --detach "$version"
+  chmod 755 "$new"
+  mv -T "$new" "$DIR"
 }
 
 main "$@"; exit $?

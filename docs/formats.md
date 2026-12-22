@@ -93,6 +93,6 @@ backup
 | `/etc/cbvps/release-signers` | an ssh allowed-signers file (H31) |
 | `/etc/cbvps/backup.env` | `600`: `RESTIC_PASSWORD` and the target's credentials |
 | `/etc/cbvps/setup-version` | the `SETUP_VERSION` setup last ran for |
-| `/var/lib/cbvps/state/<name>/` | `700`: `hold`, `failed`, `parked`, `auto-update`, `installed`, `pending`. Not in the project's own folder, where its account could swap one for a link |
+| `/var/lib/cbvps/state/<name>/` | `700`: `hold`, `failed`, `parked`, `auto-update`, `installed`, `pending`, and `release/<release>/` with the `app.conf` and `.env.example` git had for it. Not in the project's own folder, where its account could swap one for a link |
 | `/var/lib/cbvps/landing/` | the generated landing page |
 | `/var/lib/cbvps-admin/` | `700`, `cbvps-admin`'s: passkeys and the one-time link ([admin.md](admin.md)) |

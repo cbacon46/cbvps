@@ -19,7 +19,19 @@ export const FAKE_GITHUB = 'git@github.test:fake/';
 
 // Each stand-in writes one line to the log per call, so tests can see what the engine asked for.
 const STAND_INS = {
-  systemctl: `echo "systemctl $*" >>"$CBVPS_TEST_LOG"`,
+  // Caddy's reload fails like the real one when its API isn't where the new Caddyfile says; a restart moves it there.
+  systemctl: `echo "systemctl $*" >>"$CBVPS_TEST_LOG"
+api=\${CBVPS_ROOT:?}/run/caddy/admin.sock
+case $* in
+  'restart caddy'|'reload caddy'|'reload-or-restart caddy')
+    wanted=; has=
+    if grep -qs 'admin unix//run/caddy/admin.sock' "$CBVPS_ROOT/etc/caddy/Caddyfile"; then wanted=1; fi
+    if [ -e "$api" ]; then has=1; fi
+    if [ "$wanted" != "$has" ]; then
+      if [ "$1" != restart ]; then echo 'Caddy: connection refused' >&2; exit 1; fi
+      if [ -n "$wanted" ]; then mkdir -p "\${api%/*}" && : >"$api"; else rm -f "$api"; fi
+    fi ;;
+esac`,
   // Fails validation when any Caddy file under the config's folder holds "invalid-directive".
   caddy: `echo "caddy $*" >>"$CBVPS_TEST_LOG"
 if [ "$1" = validate ]; then
@@ -67,6 +79,18 @@ while [ $# -gt 0 ]; do
 done
 echo "setpriv $user $1" >>"$CBVPS_TEST_LOG"
 exec "$@"`,
+  // Runs a hook as its unit would, for as long as it says. What a hook leaves running, only the real one ends.
+  'systemd-run': `dir=/ limit=60
+echo "systemd-run $*" | head -n 1 >>"$CBVPS_TEST_LOG"
+while [ $# -gt 0 ]; do
+  case $1 in
+    -p) case $2 in WorkingDirectory=*) dir=\${2#*=} ;; RuntimeMaxSec=*) limit=\${2#*=} ;; esac; shift 2 ;;
+    --) shift; break ;;
+    *) shift ;;
+  esac
+done
+cd "$dir" && exec timeout --kill-after=10 "$limit" "$@"`,
+  pkill: `echo "pkill $*" >>"$CBVPS_TEST_LOG"; exit 1`,
   // The engine switches accounts with setpriv, so sudo is never expected; logged so a test can say so.
   sudo: `user=root
 while [ $# -gt 0 ]; do

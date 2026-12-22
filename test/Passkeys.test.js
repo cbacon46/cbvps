@@ -312,6 +312,19 @@ test('a link adds one device, signs it in, and is used up', async (t) => {
   for (const secret of [token, other, browser.cookie.split('=')[1], asked.challenge]) assert.ok(!log.join('\n').includes(secret), 'nothing secret is logged');
 });
 
+test('removing a device, or signing everyone out, ends a link made before', async (t) => {
+  const { clock, store, web } = await start(t);
+  await new Browser(web).enroll(new Device(), await store.makeLink(clock.now));
+  await new Browser(web).enroll(new Device(), await store.makeLink(clock.now));
+  const [stolen] = await store.list();
+  let token = await store.makeLink(clock.now);
+  assert.equal(await store.remove(stolen.handle, { keepLast: true }), 'removed');
+  assert.equal(await store.linkWorks(token, clock.now), false);
+  token = await store.makeLink(clock.now);
+  await store.signOutAll();
+  assert.equal((await new Browser(web).enroll(new Device(), token)).status, 403);
+});
+
 test('a link runs out after 15 minutes, a newer one replaces it, and one used twice at once adds one device', async (t) => {
   const { clock, store, web } = await start(t);
   const token = await store.makeLink(clock.now);

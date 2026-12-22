@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createAdmin, listenOnPort, listenOnSocket } from '../admin/Server.js';
 import { makePaths } from '../admin/Paths.js';
-import { deployLog, realHealthCheck, realHostNumbers, serviceState } from '../admin/System.js';
+import { deployLog, realHealthCheck, realHostNumbers, serviceState, unitLog } from '../admin/System.js';
 import { formatUptime } from '../admin/Format.js';
 import { parseMeasured } from '../admin/Monitor.js';
 import { parseSnapshot } from '../admin/Status.js';
@@ -817,9 +817,24 @@ test('on a Unix socket, a stale socket is replaced and the new one is 660 (A2)',
   assert.equal(readFileSync(notSocket, 'utf8'), 'keep me');
 });
 
+/** @param {import('node:http').Server} server @returns {Promise<number>} */
+const connections = (server) => new Promise((done) => server.getConnections((_, count) => done(count)));
+
+test('a unit\'s log is cut to its end when an app writes endless lines', async () => {
+  const stdout = `${'"'.repeat(2_000_000)}the end`;
+  const log = await unitLog(async () => ({ ok: true, stdout, error: '' }), 'alpha.service', 100);
+  assert.ok(log.stdout.length <= 512 * 1024 && log.stdout.endsWith('the end'));
+});
+
 test('the health check asks 127.0.0.1 for a 200, and gives up on no answer', async (t) => {
   const app = createServer((req, res) => {
     if (req.url === '/hang') return;
+    if (req.url === '/endless') {
+      res.writeHead(200);
+      res.on('close', () => clearInterval(endless));
+      const endless = setInterval(() => res.write('x'), 5);
+      return;
+    }
     res.writeHead(req.url === '/healthz' ? 200 : 500);
     res.end();
   });
@@ -831,6 +846,9 @@ test('the health check asks 127.0.0.1 for a 200, and gives up on no answer', asy
   assert.deepEqual(await realHealthCheck(port, '/healthz'), { ok: true, detail: '200' });
   assert.deepEqual(await realHealthCheck(port, '/broken'), { ok: false, detail: 'HTTP 500' });
   assert.equal((await realHealthCheck(port, '/hang')).ok, false);
+  assert.equal((await realHealthCheck(port, '/endless')).ok, true);
+  for (let tries = 0; tries < 100 && (await connections(app)) > 0; tries += 1) await new Promise((done) => setTimeout(done, 20));
+  assert.equal(await connections(app), 0, 'it hangs up once it has the status');
   const closed = createServer();
   const closedPort = await listenOnPort(closed, 0);
   await new Promise((done) => closed.close(() => done(undefined)));
