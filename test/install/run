@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs cbvps on a throwaway Ubuntu 24.04 container and uses it, for real: systemd, Caddy, accounts, timers. Needs
+# Installs cbvps on a throwaway Ubuntu 26.04 container and uses it, for real: systemd, Caddy, accounts, timers. Needs
 # Docker. CI runs it (.github/workflows/ci.yml); `npm test` doesn't.
 # KEEP=1 leaves the container there to look around in: docker exec -it <name> bash
 #   test/install/run [<image>]   <image>: one to use in place of the Dockerfile's, such as one with packages in it

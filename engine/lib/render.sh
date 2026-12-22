@@ -180,7 +180,7 @@ render_server() {
 
 # The firewall's rules for the projects' ports (H40): an answer from a project's port that another account sends is
 # dropped, so a project that listens on another's, while that one restarts or is parked, gets none of its visitors.
-# (systemd's SocketBindDeny= would do it, but Ubuntu 24.04 builds systemd without what that needs.)
+# (Not systemd's SocketBindDeny=, which did nothing on Ubuntu 24.04, where this was decided.)
 render_ports() {
   local name port uid
   printf '%s\n' '# Written by cbvps (docs/host.md H40). Changes made here are lost.' 'table inet cbvps' 'delete table inet cbvps' \
