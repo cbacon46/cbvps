@@ -7,15 +7,13 @@ What a project's repo holds so cbvps can run it, on a staging server and a produ
 ```
 NAME=shop
 TITLE=Shop
-DESCRIPTION=Orders and stock
 START=node server/Server.js
 ```
 
 | Key | |
 |---|---|
 | `NAME` | must be the name the project was added with |
-| `TITLE`, `DESCRIPTION` | for the landing page and the admin page |
-| `LISTED` | `no` keeps it off the landing page |
+| `TITLE` | for the admin page |
 | `START` | the command that runs the app, from the release's folder. Letters, digits, spaces and `._/=:@,+-`; anything longer belongs in a script. **Left out: the project is static** |
 | `HEALTH_PATH` | answers 200 when the app is up; default `/healthz` |
 | `MEMORY` | past this the app is stopped and restarted; default `512M` |
@@ -26,6 +24,7 @@ START=node server/Server.js
 | `PRIVATE` | `yes`: never publish it without a password (`cbvps settings <name> --password <user>`) |
 | `PUBLIC` | static projects: the folder Caddy serves; default `public` |
 | `CSP` | static projects: the `Content-Security-Policy`; default `default-src 'self'; frame-ancestors 'none'` |
+| `DESCRIPTION`, `LISTED` | do nothing any more (plan.md C3); a repo that has them still deploys |
 
 ## 2. What the app gets
 `PORT`, `HOST` (`127.0.0.1`) and `DATA_DIR` (`/var/lib/<name>`, the only folder it can write and the only one backed up), plus its own settings from `/etc/<name>/env` on the server. List the names of those in `.env.example`: `add-site` asks for them, and the admin page shows which are missing. Put a `#` right before the name of one the app can do without (`#LOG_LEVEL=`): it is then `default` until the server has it, and never missing.
@@ -53,7 +52,7 @@ What a hook leaves running is ended with it. A test that starts a server listens
 1. `npm run new-project -- <name> <path to its repo>` in the cbvps repo (`--static` for one with no server). Fill in `deploy/app.conf`, commit and push
 2. On the server: `sudo add-site <name> git@github.com:<owner>/<repo>.git [branch]`
 
-The branch is the repo's default on staging and `production` on production, unless you name one. The landing page lists the project by itself.
+The branch is the repo's default on staging and `production` on production, unless you name one. It is at `<name>.<DOMAIN>`. To show it at `<DOMAIN>` itself, choose it as the default site on the admin page, or `sudo cbvps default-site <name>` (host.md H42).
 
 ## 5. Production
 Add it to the production server the same way. After that, `npm run promote -- <name> <path to its repo>` sends the commit staging runs to production; there, either auto update deploys it or you press **Deploy**.

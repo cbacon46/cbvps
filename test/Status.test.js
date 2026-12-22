@@ -112,6 +112,19 @@ test('a request to install the security updates starts their unit and doesn\'t w
   assert.ok(!server.exists('var/spool/cbvps-admin/cbvps'));
 });
 
+test('a request changes the default site (H42)', { skip }, () => {
+  const admin = { CBVPS_TEST_ADMIN_ACCOUNT: server.user };
+  server.addServerRepo();
+  server.addProject('alpha');
+  for (const [content, chosen] of [['default-site alpha\n', 'alpha'], ['default-site --none\n', '']]) {
+    server.request('cbvps', content);
+    const run = server.deployWith(admin, '--requests');
+    assert.equal(run.status, 0, run.output);
+    assert.equal(server.snapshot('cbvps').DEFAULT_SITE, chosen, run.output);
+    assert.ok(!server.exists('var/spool/cbvps-admin/cbvps'));
+  }
+});
+
 test('a bad request is dropped, logged without its content, and its file removed; nothing runs', { skip }, () => {
   const admin = { CBVPS_TEST_ADMIN_ACCOUNT: server.user };
   server.addProject('alpha');
@@ -132,6 +145,10 @@ test('a bad request is dropped, logged without its content, and its file removed
     ['alpha', 'backup\n', 'not a request'],
     ['alpha', 'updates\n', 'not a request'],
     ['cbvps', 'updates now\n', 'not a request'],
+    ['alpha', 'default-site alpha\n', 'not a request'],
+    ['cbvps', 'default-site\n', 'not a request'],
+    ['cbvps', 'default-site --auto\n', 'not a request'],
+    ['cbvps', 'default-site alpha --none\n', 'not a request'],
     ['alpha', 'auto-update off; id\n', 'not a request'],
     ['alpha', 'deploy\0\n', 'changed while being read'],
     ['alpha', '', 'not a request'],

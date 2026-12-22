@@ -41,6 +41,7 @@ It needs your SSH key among the ones the provider puts on the server. What it sa
 | Stop a project deploying by itself | `cbvps auto-update <name> off`; new commits show as waiting |
 | Go back | `cbvps deploy <name> <commit>`. It stays there until `cbvps deploy <name>` |
 | Its own domain | the DNS record, then `cbvps settings <name> --hosts "shop.org www.shop.org"` and `cbvps deploy <name>` |
+| What the bare domain shows | the **Default site** on the admin page's Server page, or `cbvps default-site <name>`; `--none` for none |
 | A password on it | `cbvps settings <name> --password <user>`, then `cbvps deploy <name>` |
 | Its settings | `sudoedit /etc/<name>/env`, then `cbvps restart <name>` |
 | Ubuntu's security updates | they install themselves every day; `cbvps updates` does it now. A reboot, when one is needed, is yours to do: `sudo reboot` |
@@ -93,7 +94,7 @@ v1 is cbvps before it had release folders: projects with `deploy/site.conf` and 
 Another server, installed the same way, with `ENVIRONMENT=production`, `BACKUP_TARGET` and `ALERT_URL`. Nothing on it is hidden from search engines, and auto update is off until you turn it on.
 
 1. In each project's repo, make the first `production` commit: `npm run promote -- <name> <its folder>` in this repo's clone, with `staging=` in `servers.conf`
-2. On the production server: `sudo cbvps add <name> <git-url>`. It follows `production` by itself. Then its own domain (§2)
+2. On the production server: `sudo cbvps add <name> <git-url>`. It follows `production` by itself. Then make it the default site, so it is at `<DOMAIN>` itself (§2). To have it there and nowhere else, give it that as its own domain instead: `cbvps settings <name> --hosts "<DOMAIN> www.<DOMAIN>"` and `cbvps deploy <name>`
 3. From then on: push, look at it on staging, `npm run promote`, and press **Deploy** on the production server's admin page, or turn auto update on there
 
 ## 7. Uninstalling

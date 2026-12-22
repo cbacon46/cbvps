@@ -149,7 +149,7 @@ the_server() {
   check 'no root sign-in' says 'permitrootlogin no' sshd -T
   check 'the firewall is on, with SSH open' says '22/tcp' ufw status
   check 'the config is root'\''s' test "$(stat -c '%U %a' /etc/cbvps/host.conf)" = 'root 600'
-  check 'the landing page is served' within 20 says "<h1>$DOMAIN</h1>" page $DOMAIN/
+  check 'the plain page is served' within 20 says "<h1>$DOMAIN</h1>" page $DOMAIN/
   check 'hidden from search engines' says 'noindex' curl -skI --resolve '*:443:127.0.0.1' https://$DOMAIN/
   check 'everything is as it should be' says 'ok    the Caddy config' cbvps doctor
 }
@@ -196,12 +196,18 @@ a_project() {
   check 'its job is scheduled' systemctl is-active --quiet demo.job-tick.timer
   check 'its job runs' systemctl start demo.job-tick.service
   check 'and did something' test -f /var/lib/demo/ticked
-  check 'it is on the landing page' says 'A &lt;small&gt; app' page $DOMAIN/
+  check 'the plain page doesn'\''t name it' not says -i demo page $DOMAIN/
+  check 'it can be the default site' cbvps default-site demo
+  check 'and is at the bare domain' within 20 says 'greeting=hello' page $DOMAIN/
+  check 'and still at its own address' says 'greeting=hello' page demo.$DOMAIN/
   check 'a password can be asked for' bash -c "printf 'secret1\nsecret1\n' | cbvps settings demo --password me && cbvps deploy demo --current"
   check 'and is' is_status 401 demo.$DOMAIN/
+  check 'at the bare domain too' is_status 401 $DOMAIN/
   check 'its hash is not everyone'\''s to read' not setpriv --reuid=nobody --regid=nogroup --clear-groups cat /etc/caddy/sites/demo.caddy
   check 'and taken off again' bash -c 'cbvps settings demo --no-password && cbvps deploy demo --current'
   check 'and is off' is_status 200 demo.$DOMAIN/
+  check 'there can be no default site again' cbvps default-site --none
+  check 'and then the plain page is back' within 20 says "<h1>$DOMAIN</h1>" page $DOMAIN/
 }
 
 a_bad_commit() {

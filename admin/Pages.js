@@ -2,7 +2,8 @@
 // The pages that show things (admin.md §2): the overview, a project's page, the server's page, and logs. Server-
 // rendered HTML; every value goes through `html`, which escapes it (A14).
 import { html } from './Html.js';
-import { SERVER_NAME } from './Paths.js';
+import { NO_SITE, SERVER_NAME } from './Paths.js';
+import { isDomainTaken } from './Status.js';
 import { backLink, badge, factList, layout, REFRESH_SECONDS } from './Layout.js';
 import { responseLine, uptimeBars } from './Charts.js';
 import { uptimeOver } from './Monitor.js';
@@ -529,6 +530,41 @@ export function projectPage(frame, { view, choices, serviceLog, failureLog, runn
 
 // ---- The server's page (GET /project/cbvps) ------------------------------------------------------------------------
 
+/**
+ * The project the bare domain shows (host.md H42), and the list to choose another from.
+ * @param {ProjectStatus} project cbvps itself
+ * @param {string[]} sitesUp
+ */
+function defaultSiteSection(project, sitesUp) {
+  const { snapshot } = project;
+  if (!snapshot?.domain) return '';
+  const { defaultSite, domainSite } = snapshot;
+  const domain = html`<strong>${snapshot.domain}</strong>`;
+  const link = (/** @type {string} */ name) => html`<a href="${projectUrl(name)}">${name}</a>`;
+  const taken = isDomainTaken(snapshot);
+  // One that is chosen but isn't up is still the one chosen.
+  const names = defaultSite && !sitesUp.includes(defaultSite) ? [defaultSite, ...sitesUp] : sitesUp;
+  return html`<section class="card" id="default-site">
+      <h2>Default site</h2>
+      <p>${taken && domainSite ? html`${domain} is one of ${link(domainSite)}'s own host names, so it always shows that. To choose here instead, take it out of them with <code>sudo cbvps settings ${domainSite} --hosts "…"</code>, and deploy ${domainSite}.`
+        : domainSite ? html`${domain} shows ${link(domainSite)}.`
+        : defaultSite ? html`<span class="warn">${link(defaultSite)} is chosen, but it isn't up.</span> ${domain} shows a plain page until it is.`
+        : snapshot.site ? html`None is chosen, so ${domain} shows a plain page.`
+        : html`None is chosen, so nothing answers at ${domain}.`}</p>${taken || isBusy(project) ? '' : names.length === 0 ? html`
+      <p class="muted">A project can be chosen once it is deployed.</p>` : html`
+      <form method="get" action="${projectUrl(SERVER_NAME, '/confirm')}" class="choices-form">
+        <input type="hidden" name="action" value="default-site">
+        <ul class="settings">
+          <li><label for="default-site-choice">Project to show there</label> <select id="default-site-choice" name="value">
+            <option value="${NO_SITE}"${defaultSite ? '' : html` selected`}>none</option>${names.map((name) => html`
+            <option value="${name}"${name === defaultSite ? html` selected` : ''}>${name}</option>`)}
+          </select></li>
+        </ul>
+        <p class="buttons"><button type="submit" class="button button-quiet">Change</button></p>
+      </form>`}
+    </section>`;
+}
+
 /** The unit that installs security updates; its log is the journal's. */
 const UPDATES_UNIT = 'cbvps-updates.service';
 
@@ -554,11 +590,12 @@ function updatesSection(server, now) {
  * @param {Frame} frame
  * @param {object} data
  * @param {ServerView} data.server
+ * @param {string[]} data.sitesUp the projects that can be the default site
  * @param {LogText} data.failureLog
  * @param {{ file: string, log: LogText } | null} data.running
  * @param {number} data.now
  */
-export function serverPage(frame, { server, failureLog, running, now }) {
+export function serverPage(frame, { server, sitesUp, failureLog, running, now }) {
   const { project } = server;
   const { snapshot, backup } = project;
   const busy = isBusy(project);
@@ -584,6 +621,7 @@ export function serverPage(frame, { server, failureLog, running, now }) {
       <p class="muted">The engine hasn't written the server's status yet.</p>`}${waitingList(project, now)}${busy ? '' : html`
       <p class="buttons"><a class="button${newer ? '' : ' button-quiet'}" href="${confirmUrl(SERVER_NAME, 'deploy')}">${snapshot?.latest ? `Upgrade to ${snapshot.latest}` : 'Upgrade'}</a></p>`}${autoUpdate(project, busy)}
     </section>
+    ${defaultSiteSection(project, sitesUp)}
     ${updatesSection(server, now)}
     <section class="card">
       <h2>Backups</h2>${snapshot?.backups ? html`

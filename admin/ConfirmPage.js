@@ -2,7 +2,7 @@
 // The page between a button and what it does (admin.md A16): which commit goes where, what will run, and one button
 // that posts it. On a production server it says so again, by name.
 import { html } from './Html.js';
-import { SERVER_NAME } from './Paths.js';
+import { NO_SITE, SERVER_NAME } from './Paths.js';
 import { backLink, factList, layout } from './Layout.js';
 import { ago, commitText, formatTime, inText, label, plural, projectUrl, short } from './Format.js';
 import { busyPanel } from './Pages.js';
@@ -126,6 +126,20 @@ function confirms(project, now) {
       <p class="note">The hold at <code>${short(snapshot.hold)}</code> stays until you deploy the newest commit.</p>` : ''}`
         : html`<p>${project.isServer ? 'New versions of cbvps' : html`New commits on ${branch}`} are still fetched and shown here, and wait until someone deploys them. It stays off through deploys by hand${project.isServer ? '' : ', unlike a hold, which the next deploy releases'}.</p>`,
     }),
+    'default-site': (value) => {
+      const domain = html`<strong>${snapshot?.domain ?? 'The bare domain'}</strong>`;
+      const none = html`<span class="muted">none</span>`;
+      return {
+        title: value === NO_SITE ? 'Have no default site?' : `Make ${value} the default site?`,
+        command: `cbvps default-site ${value}`,
+        button: value === NO_SITE ? 'Have none' : `Show ${value}`,
+        body: html`${factList([['From', snapshot?.defaultSite ?? none], ['To', value === NO_SITE ? none : value]])}
+      <p>${value === NO_SITE
+        ? html`${domain} shows no project then: a plain page, or nothing with <code>LANDING_PAGE=no</code> in <code>/etc/cbvps/host.conf</code>.`
+        : html`${domain} shows ${value} within a few seconds, at that address. If ${value} asks for a password, it asks there too.`}</p>
+      <p class="muted">Every project's own address keeps working.</p>`,
+      };
+    },
     updates: () => ({
       title: 'Install the security updates now?',
       command: 'cbvps updates',
@@ -148,7 +162,7 @@ function confirms(project, now) {
  * @param {object} data
  * @param {ProjectStatus} data.project
  * @param {Action} data.action
- * @param {string | null} data.value the commit, on or off, or NAME=value …
+ * @param {string | null} data.value the commit, on or off, a project or NO_SITE, or NAME=value …
  * @param {RollbackChoice | null} data.choice for a rollback
  * @param {number} data.now
  */

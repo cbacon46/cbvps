@@ -1,4 +1,4 @@
-/* The admin page (admin.md A14, §2): the landing page's look (plan.md C10), light or dark with the system setting,
+/* The admin page (admin.md A14, §2): the plain page's look (plan.md C10), light or dark with the system setting,
    system fonts only. A wider column, for lists and logs. */
 :root {
   color-scheme: light dark;

@@ -1,5 +1,5 @@
 // @ts-check
-// Checks the landing page against plan.md: it needs nothing the security policy blocks (C6), and every file it uses
+// Checks the plain page at the bare domain against plan.md: it needs nothing the security policy blocks (C6), and every file it uses
 // exists with the exact capitalization Linux needs. What the engine makes of it is checked in Server.test.js.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -20,9 +20,8 @@ function existsExactly(/** @type {string} */ relativePath) {
   return true;
 }
 
-test('the page has a place for the projects, and names no server', () => {
-  assert.equal(PAGE.split('<!-- projects -->').length, 2);
-  assert.doesNotMatch(PAGE, /https?:\/\//, 'the engine writes every link (C3)');
+test('the page names no project and no server', () => {
+  assert.doesNotMatch(PAGE, /<a\s|https?:\/\//, 'no links (C3, C9)');
   assert.deepEqual([...new Set(PAGE.match(/\{\{[A-Z]+\}\}/g))], ['{{DOMAIN}}']);
 });
 

@@ -29,6 +29,7 @@ main() {
     add) exec bash "$ROOT/usr/local/bin/add-site" "$@" ;;
     upgrade) exec bash "$ENGINE" "$SERVER_NAME" "$@" ;;
     updates) exec bash "$ENGINE" --updates ;;
+    default-site) exec bash "$ENGINE" --default-site "$@" ;;
     backup) exec bash "$ENGINE" --backup ;;
     restore) exec bash "$ENGINE" --restore "$@" ;;
     setup) exec bash "$ROOT/usr/local/bin/cbvps-setup" "$@" ;;
@@ -62,6 +63,7 @@ cbvps settings <name>                 show the server's settings for a project; 
 cbvps set <name> <NAME>=<value> ...   change its own settings, to choices its deploy/app.conf lists
 cbvps add <name> <git-url> [branch]   add a project
 cbvps remove <name>                   remove one, keeping a final copy of its data
+cbvps default-site <name> | --none    the project the bare domain itself shows, or none
 
 cbvps upgrade [<version> | --check]   upgrade cbvps
 cbvps updates                         install Ubuntu's waiting security updates now

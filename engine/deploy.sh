@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The deploy engine (host.md H12–H41), installed as /usr/local/lib/cbvps/deploy.sh with lib/ next to it. The `deploy`
+# The deploy engine (host.md H12–H42), installed as /usr/local/lib/cbvps/deploy.sh with lib/ next to it. The `deploy`
 # and `cbvps` commands run it with sudo; cbvps-deploy.timer runs it with --auto every minute, and
 # cbvps-admin-run.service with --requests when the admin page asks for something.
 # Git and the hooks run as each project's account; only installing files, systemctl and reloading Caddy run as root.
@@ -40,11 +40,13 @@ main() {
     --backup) backup_all ;;
     --restore) shift; restore "$@" ;;
     --updates) start_updates ;;
+    --default-site) shift; set_default_site "$@" ;;
     --install-updates) install_updates ;;
     # Internal: started by this script, which holds the lock.
     --projects) internal; projects_pass ;;
     --server-step) internal; server_step "$2" "${3:-}" ;;
     --refresh) internal; refresh_server ;;
+    --domain) internal; refresh_domain ;;
     --settle) internal; settle_pending "$2" ;;
     --auto-project) internal; deploy_project "$2" auto ;;
     # Internal, and takes the lock itself.

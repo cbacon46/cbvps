@@ -320,7 +320,7 @@ export function buildDemo(root, now, { production = false, calm = false } = {}) 
     snapshot: {
       NAME: 'cbvps', COMMIT: own[0], COMMIT_DATE: iso(now - 6 * DAY).replace('Z', '+00:00'), SUBJECT: 'Release v2.0.1',
       BRANCH: 'master', WAITING: 0, AUTO_UPDATE: production ? 'off' : 'on', HOLD: '', FAILED: '', REPO_URL: 'https://github.com/example/cbvps',
-      SITE: production ? '' : domain, UPDATED: iso(now - 40000), VERSION: 'v2.0.1', LATEST: calm ? '' : 'v2.1.0', CHANNEL: 'stable',
+      SITE: domain, DEFAULT_SITE: 'shop', DOMAIN_SITE: 'shop', UPDATED: iso(now - 40000), VERSION: 'v2.0.1', LATEST: calm ? '' : 'v2.1.0', CHANNEL: 'stable',
       ENVIRONMENT: production ? 'production' : 'staging', DOMAIN: domain, ADMIN_ACCESS: 'web', BACKUPS: 1, ALERTS: 1, SETUP_NEEDED: '',
     },
     commits: own.map((hash, index) => [hash, iso(now - (index + 1) * 6 * DAY), `Release v2.0.${1 - index}`]),

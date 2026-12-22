@@ -134,13 +134,15 @@ test('a request file the admin writes is accepted by the engine\'s request handl
     { body: 'action=deploy', name: 'alpha', expect: { action: 'deploy', result: 'ok' } },
     { body: 'action=auto-update&value=off', name: 'alpha', expect: null },
     { body: 'action=deploy', name: 'cbvps', expect: { action: 'deploy', result: 'ok' } },
+    { body: 'action=default-site&value=alpha', name: 'cbvps', expect: null },
+    { body: 'action=default-site&value=--none', name: 'cbvps', expect: null },
   ];
   server.commit('cbvps', { 'README.md': 'v2\n' });
   for (const { body, name, expect } of actions) {
     const posted = await send(port, `/project/${name}/action`, body);
     assert.equal(posted.status, 303, `${body}: ${posted.body}`);
     const file = server.at(`var/spool/cbvps-admin/${name}`);
-    assert.match(readFileSync(file, 'utf8'), /^(restart|redeploy|deploy|auto-update off|set MODEL=large|rollback [0-9a-f]{40})\n$/);
+    assert.match(readFileSync(file, 'utf8'), /^(restart|redeploy|deploy|auto-update off|default-site (alpha|--none)|set MODEL=large|rollback [0-9a-f]{40})\n$/);
 
     const queued = await send(port, `/project/${name}`);
     assert.match(queued.body, /queued/i, 'the page shows the request as queued');

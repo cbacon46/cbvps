@@ -305,22 +305,44 @@ self_check() {
 
 # ---- What host.conf says -------------------------------------------------------------------------------------------
 
-# --refresh, on every pass: the Caddyfile, the server's own sites, the landing page, and which of cbvps's units are on.
+# --refresh, on every pass: the Caddyfile, the server's own sites, the plain page, and which of cbvps's units are on.
 refresh_server() {
   NAME=$SERVER_NAME
-  local out rel
   mkdir -p "$SERVER_STATE"
+  update_plain_page
+  install_server_files etc/caddy/Caddyfile etc/caddy/sites/cbvps.caddy etc/caddy/sites/cbvps-admin.caddy
+  update_ports
+  switch_units
+}
+
+# Whether the last install_server_files put everything back.
+NOT_INSTALLED=
+
+# Writes the server's own files that differ, as one change, and takes away those that aren't wanted.
+#   the files, from /
+install_server_files() {
+  local out rel
+  NOT_INSTALLED=
   out=$(temp_dir)
   render_server "$out"
   begin_install "$SERVER_STATE/rendered"
-  for rel in etc/caddy/Caddyfile etc/caddy/sites/cbvps.caddy etc/caddy/sites/cbvps-admin.caddy; do
-    if [[ -f $out/$rel ]]; then install_one "$out/$rel" "$rel" 644; else remove_one "$rel"; fi
+  for rel in "$@"; do
+    if [[ ! -f $out/$rel ]]; then
+      remove_one "$rel"
+    elif grep -q $'^\timport private ' "$out/$rel"; then
+      # The default site's password, as in its own site file (install_rendered).
+      install_one "$out/$rel" "$rel" 640 caddy
+    else
+      install_one "$out/$rel" "$rel" 644
+    fi
   done
   remove_path "$out"
-  if finish_install; then keep_install; else restore_install; fi
-  update_landing
-  update_ports
-  switch_units
+  if finish_install; then
+    keep_install
+  else
+    restore_install
+    NOT_INSTALLED=1
+  fi
 }
 
 # Writes the rules for the projects' ports and loads them, when a project came, went or got another port (H40).
@@ -356,13 +378,102 @@ switch_units() {
   printf '%s' "$wanted" >"$SERVER_STATE/units"
 }
 
-# Writes the landing page and copies its files, when anything differs.
-update_landing() {
-  if [[ $LANDING_PAGE != yes || ! -d $SERVER_DIR/public ]]; then return 0; fi
+# ---- The bare domain (H42) -----------------------------------------------------------------------------------------
+
+# The project chosen for it, up or not.
+default_site() {
+  local name
+  name=$(marker "$SERVER_STATE/default-site")
+  if [[ $name =~ $NAME_PATTERN ]] && is_site "$name"; then echo "$name"; fi
+}
+
+# The project that has it, or its www, among its own host names (H28), as its last deploy installed them.
+domain_owner() {
+  local name hosts
+  for name in $(site_names 2>/dev/null); do
+    # The address lines: "shop.org {", or "www.shop.org, shop.net {".
+    hosts=$(sed -n 's/^\([a-z0-9][a-z0-9., -]*\) {$/\1/p' "$ROOT/etc/caddy/sites/$name.caddy" 2>/dev/null | tr -d ' ' | tr ',' '\n' || true)
+    if grep -xF -e "$DOMAIN" -e "www.$DOMAIN" <<<"$hosts" >/dev/null; then
+      echo "$name"
+      return 0
+    fi
+  done
+}
+
+# The project it shows now. Nothing when that is the plain page, or nothing at all.
+domain_site() {
+  local name
+  name=$(domain_owner)
+  if [[ -z $name ]]; then
+    name=$(default_site)
+    if [[ -n $name && -z $(installed_site "$name") ]]; then name=; fi
+  fi
+  echo "$name"
+}
+
+# Whether cbvps serves it: not when a project has it as its own, nor when nothing was asked for (LANDING_PAGE=no).
+serves_domain() {
+  if [[ -n $(domain_owner) ]]; then return 1; fi
+  [[ $LANDING_PAGE == yes || -n $(default_site) ]]
+}
+
+# --default-site <name> | --none, by hand or from the admin page.
+set_default_site() {
+  NAME=$SERVER_NAME
+  local wanted=${1:-} before owner file=$SERVER_STATE/default-site
+  if [[ $# -ne 1 || ($wanted != --none && $wanted == -*) || -z $wanted ]]; then refuse 'Usage: cbvps default-site <name> | --none'; fi
+  if [[ $wanted != --none ]] && ! is_site "$wanted"; then refuse "That isn't a project on this server. Projects: $(site_names | tr '\n' ' ')"; fi
+  take_lock
+  if [[ $wanted != --none ]]; then
+    owner=$(domain_owner)
+    if [[ -n $owner ]]; then refuse "$DOMAIN is one of $owner's own host names, so it shows $owner. See: cbvps settings $owner"; fi
+    if [[ -z $(installed_site "$wanted") ]]; then refuse "$wanted isn't up, so it can't be the default site. Deploy it first: deploy $wanted"; fi
+  fi
+  mkdir -p "$SERVER_STATE"
+  chmod 700 "$STATE_ROOT" "$SERVER_STATE"
+  before=$(marker "$file")
+  keep_default_site "${wanted#--none}"
+  if ! bash "$SELF" --domain; then
+    keep_default_site "$before"
+    refuse 'Nothing was changed.'
+  fi
+  write_status || warn "Writing the status folder failed."
+  if [[ $wanted == --none ]]; then say "There is no default site now."; else say "$DOMAIN shows $wanted now."; fi
+}
+
+#   $1 the project, or nothing for none
+keep_default_site() {
+  local file=$SERVER_STATE/default-site
+  if [[ -z $1 ]]; then
+    remove_path "$file"
+  else
+    echo "$1" >"$file.new"
+    mv -f "$file.new" "$file"
+  fi
+}
+
+# After a deploy, parking or removal of the project in NAME: what the bare domain shows, when that is this project.
+follow_default_site() {
+  if [[ $(default_site) != "$NAME" ]]; then return 0; fi
+  bash "$SELF" --domain || warn "Updating what $DOMAIN shows failed; the timer tries again within a minute."
+}
+
+# --domain: only the bare domain's part of --refresh.
+refresh_domain() {
+  NAME=$SERVER_NAME
+  mkdir -p "$SERVER_STATE"
+  update_plain_page
+  install_server_files etc/caddy/sites/cbvps.caddy
+  if [[ -n $NOT_INSTALLED ]]; then exit 1; fi
+}
+
+# Writes the plain page and copies its files, when anything differs.
+update_plain_page() {
+  if [[ ! -d $SERVER_DIR/public ]] || ! serves_domain; then return 0; fi
   local out
   out=$(temp_dir)
   cp -R "$SERVER_DIR/public/." "$out/"
-  render_landing_page >"$out/Index.html"
+  render_plain_page >"$out/Index.html"
   # Caddy looks for index.html.
   mv "$out/Index.html" "$out/index.html"
   if ! diff -rq "$out" "$LANDING" >/dev/null 2>&1; then
