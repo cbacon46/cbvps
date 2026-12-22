@@ -1,0 +1,14 @@
+# Starts the monitor every minute (docs/host.md H34). The server repo's deploy installs this as
+# /etc/systemd/system/cbvps-monitor.timer.
+[Unit]
+Description=Check the projects and the server every minute
+
+[Timer]
+OnCalendar=minutely
+# On the minute: systemd may otherwise be up to a minute late, and two failures in a row are an outage.
+AccuracySec=1s
+# Don't catch up on checks missed while the server was off.
+Persistent=false
+
+[Install]
+WantedBy=timers.target

@@ -1,7 +1,7 @@
 // @ts-check
-// The admin page (docs/admin.md), served from a throwaway root folder with stand-ins for systemctl, journalctl, the
-// health check and the host's numbers, on a port on 127.0.0.1 (A20). Runs anywhere, Windows included, and as root on
-// the server during the server repo's deploy, so everything is in temporary folders and on a free port.
+// The admin page (docs/admin.md) as it is over SSH, served from a throwaway root folder with stand-ins for systemctl,
+// journalctl, the health check and the host's numbers, on a port on 127.0.0.1 (A20). Runs anywhere, Windows included.
+// Passkeys.test.js covers the page on the web.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -12,8 +12,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createAdmin, listenOnPort, listenOnSocket } from '../admin/Server.js';
 import { makePaths } from '../admin/Paths.js';
-import { realHealthCheck, realHostNumbers } from '../admin/System.js';
-import { buildDemo, fakeHash, writeRootFile, writeStatus } from '../scripts/AdminDemo.js';
+import { deployLog, realHealthCheck, realHostNumbers, serviceState, unitLog } from '../admin/System.js';
+import { formatUptime } from '../admin/Format.js';
+import { parseMeasured } from '../admin/Monitor.js';
+import { parseSnapshot } from '../admin/Status.js';
+import { buildDemo, fakeHash, logName, measured, writeMeasured, writeRootFile, writeStatus } from '../scripts/AdminDemo.js';
 
 const NOW = Date.parse('2026-12-19T12:00:00Z');
 const SPOOL = '/var/spool/cbvps-admin';
@@ -31,18 +34,21 @@ function makeRoot(/** @type {import('node:test').TestContext} */ t) {
   return root;
 }
 
+const FAILED_AT = '2026-12-19T10:00:00Z';
+
 /**
- * A small server: `alpha` deployed with a history, `beta` listed with no status yet, and the server repo.
+ * A small server: `alpha` deployed with a history, `beta` listed with no status yet, and cbvps itself.
  * @param {string} root
+ * @param {{ alpha?: Record<string, string | number>, server?: Record<string, string | number> }} [changes] to the snapshots
  */
-function writeFixture(root) {
+function writeFixture(root, { alpha = {}, server = {} } = {}) {
   writeRootFile(root, '/etc/cbvps/sites', '# projects\nalpha\n\nbeta\n');
   mkdirSync(join(root, SPOOL), { recursive: true });
   writeStatus(root, 'alpha', {
     snapshot: {
-      NAME: 'alpha', COMMIT: ALPHA[1], COMMIT_DATE: '2026-12-18T10:00:00+01:00', SUBJECT: 'Second commit',
-      BRANCH: 'master', PORT: 3101, HEALTH_PATH: '/healthz', WAITING: 1, HOLD: '', FAILED: '',
-      UPDATED: '2026-12-19T11:59:00Z',
+      NAME: 'alpha', TITLE: 'Alpha', COMMIT: ALPHA[1], COMMIT_DATE: '2026-12-18T10:00:00+01:00', SUBJECT: 'Second commit',
+      BRANCH: 'main', PORT: 3101, HEALTH_PATH: '/healthz', WAITING: 1, HOLD: '', FAILED: '', SITE: 'alpha.example.org',
+      AUTO_UPDATE: 'on', REPO_URL: 'https://github.com/example/alpha', DISK_KB: 2048, UPDATED: '2026-12-19T11:59:00Z', ...alpha,
     },
     commits: [
       [ALPHA[0], '2026-12-19T09:00:00+00:00', 'Third commit'],
@@ -50,28 +56,38 @@ function writeFixture(root) {
       [ALPHA[2], '2026-12-17T10:00:00+00:00', 'First commit'],
     ],
     units: ['alpha.service', 'alpha-backup.timer'],
+    settings: [['SECRET', 'set'], ['SMTP_URL', 'empty']],
     history: [
       ['2026-12-17T10:00:00Z', 'timer', 'deploy', ALPHA[3], ALPHA[2], 'ok', '', 30],
-      ['2026-12-18T10:00:00Z', 'hand', 'deploy', ALPHA[2], ALPHA[1], 'ok', '', 40],
-      ['2026-12-19T10:00:00Z', 'admin', 'deploy', ALPHA[1], ALPHA[0], 'failed', 'test', 25],
+      ['2026-12-18T10:00:00Z', 'hand', 'deploy', ALPHA[2], ALPHA[1], 'ok', '', 40, '', logName('2026-12-18T10:00:00Z')],
+      [FAILED_AT, 'admin', 'deploy', ALPHA[1], ALPHA[0], 'failed', 'test', 25, '', logName(FAILED_AT)],
     ],
   });
+  writeRootFile(root, `/var/log/cbvps/alpha/${logName('2026-12-18T10:00:00Z')}`, 'installed\nHealthy.\n');
+  writeRootFile(root, `/var/log/cbvps/alpha/${logName(FAILED_AT)}`, `${Array.from({ length: 40 }, (_, index) => `line ${index + 1}`).join('\n')}\n`);
   writeStatus(root, 'cbvps', {
     snapshot: {
       NAME: 'cbvps', COMMIT: fakeHash('cbvps'), COMMIT_DATE: '2026-12-19T08:00:00+00:00', SUBJECT: 'Server change',
-      BRANCH: 'master', WAITING: 0, FAILED: '', UPDATED: '2026-12-19T11:59:00Z',
+      BRANCH: 'master', WAITING: 0, FAILED: '', AUTO_UPDATE: 'on', UPDATED: '2026-12-19T11:59:00Z', SITE: 'example.org',
+      VERSION: 'v2.0.0', LATEST: '', CHANNEL: 'stable', ENVIRONMENT: 'staging', DOMAIN: 'example.org', ADMIN_ACCESS: 'web',
+      BACKUPS: 1, ALERTS: 1, SETUP_NEEDED: '', ...server,
     },
     commits: [[fakeHash('cbvps'), '2026-12-19T08:00:00+00:00', 'Server change']],
     units: ['cbvps-deploy.service', 'cbvps-deploy.timer'],
+    backup: ['2026-12-19T03:00:00Z', 'ok', '2 projects'],
     history: [['2026-12-19T08:01:00Z', 'timer', 'deploy', fakeHash('cbvps-old'), fakeHash('cbvps'), 'ok', '', 60]],
   });
+  writeMeasured(root, 'alpha', measured({ name: 'alpha', now: NOW }));
 }
+
+/** What the last run in alpha's history was, replaced. @param {string} root @param {Array<Array<string | number>>} history */
+const writeHistory = (root, history) => writeStatus(root, 'alpha', { history });
 
 /**
  * Serves the admin from a root, recording every command it runs.
  * @param {import('node:test').TestContext} t
  * @param {string} root
- * @param {{ log?: string, demo?: import('../scripts/AdminDemo.js').Demo }} [options]
+ * @param {{ log?: string, demo?: import('../scripts/AdminDemo.js').Demo, health?: import('../admin/System.js').Health }} [options]
  */
 async function serve(t, root, options = {}) {
   /** @type {Call[]} */
@@ -83,17 +99,16 @@ async function serve(t, root, options = {}) {
     if (command === 'journalctl') return { ok: true, stdout: options.log ?? 'a log line\n', error: '' };
     return {
       ok: true,
-      stdout: 'LoadState=loaded\nActiveState=active\nSubState=running\nStateChangeTimestamp=@1766140000\n',
+      stdout: 'ActiveState=active\nSubState=running\nStateChangeTimestamp=@1766140000\nNRestarts=0\nMemoryCurrent=1048576\n',
       error: '',
     };
   };
   const server = createAdmin({
     root,
     run,
-    health: options.demo?.health ?? (async () => ({ ok: true, detail: '200' })),
+    health: options.demo?.health ?? (async () => options.health ?? { ok: true, detail: '200' }),
     host: options.demo?.host ?? (async () => ({
-      disk: { total: 100, free: 50 }, memory: { total: 100, free: 50 }, load: [0, 0, 0], uptime: 60,
-      rebootPending: false, timerLastRun: NOW - 30000, timerText: '',
+      disk: { total: 100, free: 50 }, memory: { total: 100, free: 50 }, load: [0, 0, 0], uptime: 60, rebootPending: false,
     })),
     now: () => NOW,
   });
@@ -152,7 +167,7 @@ const spool = (root) => readdirSync(join(root, SPOOL)).sort();
 
 /** @param {Reply} reply */
 function assertHeaders(reply) {
-  assert.equal(reply.headers['content-security-policy'], "default-src 'self'; frame-ancestors 'none'");
+  assert.equal(reply.headers['content-security-policy'], "default-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
   assert.equal(reply.headers['x-content-type-options'], 'nosniff');
   assert.equal(reply.headers['referrer-policy'], 'same-origin');
   assert.equal(reply.headers['cache-control'], 'no-store');
@@ -211,26 +226,71 @@ test('a request with a foreign Host gets a 403 and nothing else (A15)', async (t
   }
 });
 
-test('the overview shows the server first, its numbers and deploy in one card, then the projects in the sites order', async (t) => {
+/** The overview's rows, in order: each project's name and its text. @param {string} body */
+const rows = (body) => [...body.matchAll(/<tr class="row row-(\w+)">([\s\S]*?)<\/tr>/g)].map(([, standing, text]) => ({
+  standing, name: /class="name"[^>]*>([^<]*)</.exec(text)?.[1] ?? '', text,
+}));
+/** The part between a heading and the end of its section. @param {string} body @param {string} heading */
+const section = (body, heading) => body.split('<section').find((part) => part.includes(`<h2>${heading}`)) ?? '';
+
+test('the overview: how many are down, failed and healthy, what needs attention, then a row each, problems first', async (t) => {
   const root = makeRoot(t);
-  writeFixture(root);
-  const { port } = await serve(t, root);
+  const demo = buildDemo(root, NOW);
+  const { port, calls } = await serve(t, root, { demo });
   const { status, body } = await send(port, '/');
   assert.equal(status, 200);
   assertNoScript(body);
-  for (const fact of ['Disk', 'Memory', 'Load', 'Up', 'Reboot', 'Deploy timer last ran']) assert.match(body, new RegExp(`<dt>${fact}</dt>`));
-  const order = [['cbvps', 'Server'], ['alpha', 'alpha'], ['beta', 'beta']].map(([name, label]) => body.indexOf(`<a href="/project/${name}">${label}</a>`));
-  assert.ok(order.every((index) => index > 0), 'each has a card');
-  assert.deepEqual([...order].sort((a, b) => a - b), order);
-  const cards = body.split('<section class="card">').slice(1);
-  assert.equal(cards.length, 3, 'the server has one card, not two');
-  for (const text of ['<dt>Site</dt>', '<dt>Disk</dt>', '<dt>Deploy timer</dt>', 'Server change', 'badge-ok">deployed<']) {
-    assert.ok(cards[0].includes(text), `${text} in the Server card`);
+  assert.equal(/<h1 class="summary">(.*?)<\/h1>/.exec(body)?.[1].replaceAll(/<[^>]*>/g, ''),
+    '1 down, 2 failed, 2 need setup, 5 healthy, 1 not deployed, 1 parked');
+  const shown = rows(body);
+  assert.deepEqual(shown.map(({ name }) => name).sort(), [...demo.projects].sort(), 'every project has a row');
+  assert.deepEqual(shown.map(({ standing }) => standing),
+    ['down', 'failed', 'failed', 'attention', 'attention', 'healthy', 'healthy', 'healthy', 'healthy', 'healthy', 'new', 'parked']);
+
+  const attention = section(body, 'Needs attention');
+  assert.deepEqual([...attention.matchAll(/class="word">([^<]*)</g)].map(([, word]) => word),
+    ['Down', 'Backup', 'Failed', 'Disk', 'Reboot', 'Updates', 'Certificate', 'Rolled back', 'Settings', 'Setup', 'Version']);
+  assert.match(attention, /ledger is down<\/a> <span class="why">For 23 min: its service has failed/);
+  assert.match(attention, /notes: deploy failed at test/);
+  assert.match(attention, /deploy\/app\.conf is missing/);
+  assert.match(attention, /photos is missing 1 setting<\/a> <span class="why">SMTP_URL/);
+  assert.match(attention, /recipes&#39;s certificate ends in 9 days/);
+
+  const dndsheets = shown.find(({ name }) => name === 'dndsheets')?.text ?? '';
+  assert.match(dndsheets, /99\.\d\d%/);
+  for (const text of ['12 ms', ' MB', '2 waiting', 'auto update off', 'https://dndsheets.staging.example.org/', '>Deploy</a>']) {
+    assert.ok(dndsheets.includes(text), `${text} in the row`);
   }
-  assert.ok(!cards[1].includes('<dt>Disk</dt>'), 'only the server has the host numbers');
-  assert.match(body, /Second commit/);
-  assert.match(body, /1 commit waiting/);
-  assert.doesNotMatch(body, /http-equiv="refresh"/, 'nothing queued or running, so no reload');
+  assert.doesNotMatch(shown.find(({ name }) => name === 'shop')?.text ?? '', /class="button/, 'nothing waits, so no button');
+  assert.match(shown.find(({ name }) => name === 'notes')?.text ?? '', />Try again</, 'what waits has failed already');
+  assert.doesNotMatch(body, />none</i, 'a fact that says nothing is left out');
+  assert.deepEqual(calls, [], 'the monitor had it all, so nothing was asked');
+});
+
+test('nothing wrong: no attention area, and no reload', async (t) => {
+  const root = makeRoot(t);
+  const demo = buildDemo(root, NOW, { calm: true });
+  const { port } = await serve(t, root, { demo });
+  const { body } = await send(port, '/');
+  assert.doesNotMatch(body, /Needs attention/);
+  assert.match(body, /4 healthy/);
+  assert.doesNotMatch(body, /http-equiv="refresh"/);
+});
+
+test('what the server itself needs is said: failed and missed backups, a stopped timer or monitor, setup, a full disk', async (t) => {
+  const root = makeRoot(t);
+  writeFixture(root, { server: { UPDATED: '2026-12-19T11:00:00Z', SETUP_NEEDED: 1, FAILED: fakeHash('cbvps-new') } });
+  writeStatus(root, 'cbvps', { backup: ['2026-12-17T03:00:00Z', 'ok', ''] });
+  writeMeasured(root, 'server', { checked: NOW / 1000 - 3600, disk: { total: 100, free: 1 }, memory: null, securityUpdates: 0, rebootNeeded: false });
+  const { port } = await serve(t, root);
+  const { body } = await send(port, '/');
+  for (const text of ['No backup for 2 days', 'The deploy timer has stopped', 'The monitor has stopped', 'Setup needs to run again', 'Upgrading cbvps failed']) {
+    assert.ok(body.includes(text), text);
+  }
+  assert.doesNotMatch(body, /The disk is/, 'an hour-old number isn\'t used');
+
+  writeMeasured(root, 'server', { checked: NOW / 1000 - 30, disk: { total: 100, free: 5 }, memory: null, securityUpdates: 0, rebootNeeded: false });
+  assert.match((await send(port, '/')).body, /The disk is nearly full/);
 });
 
 test('the page works with no sites file and no status folders at all', async (t) => {
@@ -238,7 +298,7 @@ test('the page works with no sites file and no status folders at all', async (t)
   const { port } = await serve(t, root);
   const overview = await send(port, '/');
   assert.equal(overview.status, 200);
-  assert.match(overview.body, /no status yet/);
+  assert.match(overview.body, /No projects yet/);
   assert.equal((await send(port, '/project/cbvps')).status, 200);
 });
 
@@ -251,7 +311,7 @@ test('a project with its status folder missing shows as having no status yet', a
     assert.equal(reply.status, 200, path);
     assertNoScript(reply.body);
   }
-  assert.match((await send(port, '/project/beta')).body, /hasn't written a status for beta yet/);
+  assert.match((await send(port, '/project/beta')).body, /Nothing is known about beta yet/);
 });
 
 test('half-written and garbled status files still give a page', async (t) => {
@@ -266,134 +326,167 @@ test('half-written and garbled status files still give a page', async (t) => {
   // A folder where a file should be
   rmSync(join(root, '/var/lib/cbvps/status/cbvps/snapshot'));
   mkdirSync(join(root, '/var/lib/cbvps/status/cbvps/snapshot'));
+  writeRootFile(root, `${folder}/settings`, 'SECRET\tset\nSMTP=hunter2\tset\nOTHER\thunter2\nTHIRD\tset\thunter2\n');
+  writeRootFile(root, '/var/lib/cbvps-monitor/server.json', '[1, 2');
   const { port, calls } = await serve(t, root);
+  for (const monitor of ['{"checked":', '[]', 'null', '{"checked":"x"}', JSON.stringify({
+    checked: NOW / 1000, up: 'yes', since: -5, detail: ['<b>'], ms: 'fast', service: 7, certificate: { expires: 1e300, error: {} },
+    recent: [1, [2], [NOW / 1000, 'x'], null], days: [{ day: '2026-99-99', checks: 1, ok: 1 }, { day: '<b>', checks: 1, ok: 0 }, { day: '2026-12-19', checks: 1, ok: 9 }],
+    outages: [{ start: 'x' }, 5, { start: NOW / 1000, end: {}, detail: { toString: 1 } }],
+  })]) {
+    writeRootFile(root, '/var/lib/cbvps-monitor/alpha.json', monitor);
+    for (const path of ['/', '/project/alpha']) assert.equal((await send(port, path)).status, 200, monitor);
+  }
   for (const path of ['/', '/project/alpha', '/project/cbvps', '/project/alpha/confirm?action=redeploy']) {
     const reply = await send(port, path);
     assert.equal(reply.status, 200, path);
     assertNoScript(reply.body);
   }
   const page = (await send(port, '/project/alpha')).body;
-  assert.match(page, /First &lt;commit&gt;/, 'the good commit line shows, escaped');
-  assert.match(page, /A deploy is running/, 'an empty running marker still means running');
-  assert.match(page, /not known \(no port or health path/);
+  assert.match((await send(port, '/project/alpha/confirm?action=deploy')).body, /First &lt;commit&gt;/, 'the good commit line shows, escaped');
+  assert.match(page, /Deploying/, 'an empty running marker still means running');
+  assert.doesNotMatch(page, /hunter2/, 'a settings line with more than a name and a state is left out');
+  assert.match(page, /<code>SECRET<\/code>/);
   assert.equal((await send(port, '/project/alpha/logs?unit=-u')).status, 400, 'a garbled unit line is never a unit');
   assert.ok(calls.every((call) => !call.args.includes('-u') || call.args[call.args.indexOf('-u') + 1] !== '-u'));
 });
 
-test('every project state renders, in the overview and on its page', async (t) => {
+test('every project state renders on its page, with its buttons only while nothing runs', async (t) => {
   const root = makeRoot(t);
   const demo = buildDemo(root, NOW);
   const { port } = await serve(t, root, { demo });
-  const overview = await send(port, '/');
-  assert.equal(overview.status, 200);
-  assertNoScript(overview.body);
-  assert.match(overview.body, /<meta http-equiv="refresh" content="5">/, 'something is queued or running');
-  /** @type {Record<string, RegExp>} */
+  assert.match((await send(port, '/')).body, /<meta http-equiv="refresh" content="5">/, 'something is queued or running');
+  /** @type {Record<string, string[]>} */
   const expected = {
-    dndsheets: /badge-ok">up</,
-    finnequipment: /badge-warn">on hold</,
-    ledger: /badge-bad">down \(failed\)</,
-    notes: /badge-bad">failed</,
-    photos: /badge-busy">queued</,
-    blog: /badge-busy">deploy running</,
-    newsite: /badge-muted">no status yet</,
-    cbvps: /badge-ok">deployed</,
+    dndsheets: ['ok:Up'], shop: ['ok:Up'], recipes: ['ok:Up', 'warn:On hold'], ledger: ['bad:Down'], notes: ['ok:Up', 'bad:Deploy failed'],
+    tracker: ['ok:Up', 'warn:Rolled back'], photos: ['ok:Up', 'busy:Queued'], blog: ['ok:Up', 'busy:Deploying'], docs: ['ok:Static'],
+    oldsite: ['muted:Parked'], wiki: ['warn:Needs setup'], newsite: ['muted:No status yet'],
   };
-  for (const [name, badge] of Object.entries(expected)) {
+  for (const [name, badges] of Object.entries(expected)) {
     const page = await send(port, `/project/${name}`);
     assert.equal(page.status, 200, name);
     assertNoScript(page.body);
-    assert.match(page.body, badge, name);
+    const title = /<header class="title">[\s\S]*?<\/header>/.exec(page.body)?.[0] ?? '';
+    assert.deepEqual([...title.matchAll(/badge badge-(\w+)">([^<]*)</g)].map(([, kind, text]) => `${kind}:${text}`), badges, name);
     const busy = name === 'photos' || name === 'blog';
     assert.equal(/http-equiv="refresh"/.test(page.body), busy, `${name} reloads only while busy`);
-    assert.equal(/class="button"/.test(page.body), !busy, `${name} has buttons only when idle`);
-    assert.match(overview.body, new RegExp(`<a href="/project/${name}">${name === 'cbvps' ? 'Server' : name}</a>`));
+    assert.equal(/class="button/.test(page.body), !busy && name !== 'newsite', `${name} has buttons only when idle`);
   }
-  const queued = (await send(port, '/project/photos')).body;
-  assert.match(queued, /A request is queued/);
-  const running = (await send(port, '/project/blog')).body;
-  assert.match(running, /A deploy is running<\/strong>, started by timer/);
+  const blog = (await send(port, '/project/blog')).body;
+  assert.match(blog, /Started by the timer/);
+  assert.match(blog, /renders a post/, 'the log of what is running, so far');
+  assert.match((await send(port, '/project/ledger')).body, /SQLITE_CORRUPT/, 'a project that is down shows what its service said last');
   const server = (await send(port, '/project/cbvps')).body;
-  assert.match(server, /confirm\?action=deploy/);
-  assert.doesNotMatch(server, /action=(redeploy|restart|rollback)/, 'the server repo has Fetch and deploy only (A9, A13)');
+  assertNoScript(server);
+  assert.match(server, /Upgrade to v2\.1\.0/);
+  assert.match(server, /confirm\?action=backup/);
+  assert.doesNotMatch(server, /action=(redeploy|restart|rollback|park)/, 'cbvps itself has no other actions (A9, A13)');
 });
 
-test('the page calls the server repo Server, not cbvps (A13)', async (t) => {
+test('a production server says so on every page, and staging doesn\'t (A22)', async (t) => {
+  const root = makeRoot(t);
+  const demo = buildDemo(root, NOW, { production: true });
+  const { port } = await serve(t, root, { demo });
+  const pages = ['/', '/project/shop', '/project/cbvps', '/project/shop/logs', '/project/shop/confirm?action=deploy', '/devices',
+    '/devices/confirm?action=link', '/project/nothing', '/project/shop/confirm?action=no'];
+  for (const path of pages) {
+    const { body } = await send(port, path);
+    assert.match(body, /<p class="production"><strong>PRODUCTION<\/strong>/, path);
+    assert.match(body, /<title>PRODUCTION · /, path);
+  }
+  for (const path of ['/project/shop/confirm?action=deploy', '/devices/confirm?action=link']) {
+    assert.match((await send(port, path)).body, /<strong>This is production: example\.org\.<\/strong>/, path);
+  }
+  const staging = makeRoot(t);
+  writeFixture(staging);
+  const other = await serve(t, staging);
+  for (const path of ['/', '/project/alpha/confirm?action=deploy']) assert.doesNotMatch((await send(other.port, path)).body, /production/i, path);
+});
+
+test('the page calls cbvps itself Server (A13)', async (t) => {
   const root = makeRoot(t);
   writeFixture(root);
   const { port } = await serve(t, root);
   const page = (await send(port, '/project/cbvps')).body;
-  assert.match(page, /<title>Server · cbvps admin<\/title>/);
+  assert.match(page, /<title>Server · example\.org<\/title>/);
   assert.match(page, /<h1>Server<\/h1>/);
-  const log = (await send(port, '/project/cbvps/deploy-log?at=2026-12-19T08%3A01%3A00Z')).body;
-  assert.match(log, /<title>Server deploy log/);
-  for (const body of [(await send(port, '/')).body, page, log, (await send(port, '/project/cbvps/logs')).body]) {
-    assert.doesNotMatch(body, />cbvps</);
-  }
   assert.match((await send(port, '/project/cbvps/confirm?action=stop')).body, /an action the server has/);
   assert.equal((await post(port, 'cbvps', { action: 'deploy' })).status, 303);
   assert.match((await post(port, 'cbvps', { action: 'deploy' })).body, /A request for the server is already queued/);
 });
 
-test('the history links each entry to its deploy log, except one run by hand, which says so', async (t) => {
+test('each deploy\'s log is its file; a line from v1 has none (A18, formats.md §2)', async (t) => {
   const root = makeRoot(t);
   writeFixture(root);
   const { port, calls } = await serve(t, root);
   const page = (await send(port, '/project/alpha')).body;
-  assert.match(page, /deploy-log\?at=2026-12-17T10%3A00%3A00Z/);
-  assert.match(page, /deploy-log\?at=2026-12-19T10%3A00%3A00Z/);
-  assert.doesNotMatch(page, /deploy-log\?at=2026-12-18T10%3A00%3A00Z/, 'no link for the hand entry');
-  assert.match(page, /by hand: printed to its terminal, not the journal/);
+  const links = [...section(page, 'History').matchAll(/href="(\/project\/alpha\/deploy-log[^"]*)"/g)].map((match) => match[1]);
+  assert.deepEqual(links, ['/project/alpha/deploy-log?log=20261219T100000Z-1.log', '/project/alpha/deploy-log?log=20261218T100000Z-1.log'], 'newest first');
+  assert.match(section(page, 'History'), /not kept/);
+  const good = await send(port, links[1]);
+  assert.equal(good.status, 200);
+  assert.match(good.body, /<pre class="log" tabindex="0">installed\nHealthy\.<\/pre>/);
+  assert.match((await send(port, links[0])).body, /failed at test/);
 
-  const hand = await send(port, '/project/alpha/deploy-log?at=2026-12-18T10%3A00%3A00Z');
-  assert.equal(hand.status, 200);
-  assert.match(hand.body, /ran by hand/);
-  assert.equal(calls.filter((call) => call.command === 'journalctl').length, 0);
+  // Only a file its own history names, whatever else is there.
+  writeRootFile(root, '/var/log/cbvps/alpha/20261201T000000Z-1.log', 'not in the history');
+  writeRootFile(root, '/var/log/cbvps/secret', 'outside');
+  for (const log of ['', '20261201T000000Z-1.log', '../secret', '..%2Fsecret', '20261219T100000Z-1.log/../../secret', '/etc/passwd']) {
+    assert.equal((await send(port, `/project/alpha/deploy-log?log=${log}`)).status, 404, log);
+  }
+  assert.equal((await send(port, '/project/cbvps/deploy-log?log=20261219T100000Z-1.log')).status, 404, 'another project\'s');
+  writeHistory(root, [['2026-12-19T10:00:00Z', 'timer', 'deploy', ALPHA[1], ALPHA[0], 'ok', '', 5, '', '../../../../etc/passwd']]);
+  assert.doesNotMatch((await send(port, '/project/alpha')).body, /deploy-log/, 'a log name that isn\'t one is no link');
 
-  const admin = await send(port, '/project/alpha/deploy-log?at=2026-12-19T10%3A00%3A00Z');
-  assert.equal(admin.status, 200);
-  const start = Date.parse('2026-12-19T10:00:00Z') / 1000;
-  assert.deepEqual(calls.filter((call) => call.command === 'journalctl').map((call) => call.args), [[
-    '-u', 'cbvps-deploy', '-u', 'cbvps-admin-run', '--since', `@${start}`, '--until', `@${start + 26}`,
-    '--no-pager', '-o', 'short-iso',
-  ]]);
-  assert.equal((await send(port, '/project/alpha/deploy-log?at=2026-01-01T00%3A00%3A00Z')).status, 404);
+  rmSync(join(root, '/var/log/cbvps/alpha'), { recursive: true });
+  writeFixture(root);
+  rmSync(join(root, '/var/log/cbvps/alpha'), { recursive: true });
+  assert.match((await send(port, links[0])).body, /The log can&#39;t be read|The log can't be read/);
+  assert.ok(calls.every((call) => call.command !== 'journalctl'), 'none of it from the journal');
 });
 
-test('entries that started in the same second each link to their own deploy log', async (t) => {
+test('a long log shows its end, without a terminal\'s colours', async (t) => {
   const root = makeRoot(t);
-  writeFixture(root);
-  const same = '2026-12-19T11:00:00Z';
-  writeStatus(root, 'alpha', {
-    history: [
-      [same, 'timer', 'deploy', ALPHA[2], ALPHA[1], 'ok', '', 3],
-      [same, 'timer', 'deploy', ALPHA[1], ALPHA[0], 'failed', 'test', 1],
-      [same, 'admin', 'rollback', ALPHA[0], ALPHA[2], 'ok', '', 0],
-    ],
-  });
-  const { port } = await serve(t, root);
-  const page = (await send(port, '/project/alpha')).body;
-  const at = `at=${encodeURIComponent(same)}`;
-  // Newest first on the page; numbered from the oldest, so a link stays right as the history grows.
-  const links = [...page.matchAll(/href="\/project\/alpha\/deploy-log\?([^"]*)"/g)].map((match) => match[1]);
-  assert.deepEqual(links, [`${at}&amp;n=3`, `${at}&amp;n=2`, `${at}&amp;n=1`]);
+  const file = logName(FAILED_AT);
+  writeRootFile(root, `/var/log/cbvps/alpha/${file}`, `${'x'.repeat(99)}\n`.repeat(6000) + '\u001b[31mred\u001b[0m end\n');
+  const log = await deployLog(makePaths(root), 'alpha', file);
+  assert.ok(log?.cut && log.text.length <= 512 * 1024);
+  assert.match(log.text, /^x{99}\n/, 'from the start of a line');
+  assert.match(log.text, /\nred end$/);
+  assert.equal(await deployLog(makePaths(root), 'alpha', '../alpha/x.log'), null);
+});
 
-  const heading = async (/** @type {string} */ query) =>
-    /<h1>(.*?)<\/h1>/.exec((await send(port, `/project/alpha/deploy-log?${query}`)).body)?.[1];
-  assert.equal(await heading(`${at}&n=1`), 'deploy <span class="ok">ok</span>');
-  assert.equal(await heading(`${at}&n=2`), 'deploy <span class="bad">failed at test</span>');
-  assert.equal(await heading(`${at}&n=3`), 'rollback <span class="ok">ok</span>');
-  assert.equal(await heading(at), 'deploy <span class="ok">ok</span>', 'no number is the first');
-  for (const bad of ['4', '0', 'x', '1e1']) {
-    assert.equal((await send(port, `/project/alpha/deploy-log?${at}&n=${bad}`)).status, 404, bad);
-  }
+test('after a failed deploy the project\'s page has the step and the last 20 lines, until something goes well', async (t) => {
+  const root = makeRoot(t);
+  writeFixture(root, { alpha: { FAILED: ALPHA[0] } });
+  const { port } = await serve(t, root);
+  const failed = (await send(port, '/project/alpha')).body;
+  const panel = section(failed, 'Deploy failed at <code>test</code>');
+  assert.match(panel, /line 21\n/);
+  assert.match(panel, /line 40</);
+  assert.doesNotMatch(panel, /line 20\n/);
+  assert.match(panel, /Third commit/);
+  assert.match(panel, /The timer won&#39;t try this commit again|won't try this commit again/);
+  assert.match(panel, /deploy-log\?log=20261219T100000Z-1\.log/);
+
+  // A restart since then changes nothing about the commit that failed.
+  const failure = [FAILED_AT, 'timer', 'deploy', ALPHA[1], ALPHA[0], 'failed', 'health', 25, 'rolled-back', logName(FAILED_AT)];
+  const restart = ['2026-12-19T11:00:00Z', 'admin', 'restart', ALPHA[1], ALPHA[1], 'ok', '', 2, '', logName('2026-12-19T11:00:00Z')];
+  writeHistory(root, [failure, restart]);
+  const rolledBack = (await send(port, '/project/alpha')).body;
+  assert.match(rolledBack, /and was rolled back/);
+  assert.match(rolledBack, /went back to the one before by itself/);
+
+  writeFixture(root, { alpha: { FAILED: '' } });
+  writeHistory(root, [failure, ['2026-12-19T11:00:00Z', 'timer', 'deploy', ALPHA[1], ALPHA[0], 'ok', '', 2, '', '']]);
+  assert.doesNotMatch((await send(port, '/project/alpha')).body, /class="card panel/);
 });
 
 test('logs: a unit that isn\'t the project\'s is refused before journalctl runs, and the sizes are fixed', async (t) => {
   const root = makeRoot(t);
   writeFixture(root);
   const { port, calls } = await serve(t, root);
-  for (const unit of ['beta.service', 'cbvps-deploy.service', 'ssh.service', '--all', 'alpha.service --all']) {
+  for (const unit of ['beta.service', 'cbvps-deploy.service', 'ssh.service', '--all', 'alpha.service --all', '']) {
     const reply = await send(port, `/project/alpha/logs?unit=${encodeURIComponent(unit)}`);
     assert.equal(reply.status, 400, unit);
   }
@@ -404,7 +497,7 @@ test('logs: a unit that isn\'t the project\'s is refused before journalctl runs,
 
   assert.equal((await send(port, '/project/alpha/logs')).status, 200, 'the main service by default');
   assert.equal((await send(port, '/project/alpha/logs?unit=alpha-backup.timer&lines=2000')).status, 200);
-  assert.equal((await send(port, '/project/cbvps/logs')).status, 200, 'the deploy log for the server repo');
+  assert.equal((await send(port, '/project/cbvps/logs')).status, 200, 'the engine\'s log for the server');
   assert.deepEqual(calls.filter((call) => call.command === 'journalctl').map((call) => call.args), [
     ['-u', 'alpha.service', '-n', '100', '--no-pager', '-o', 'short-iso'],
     ['-u', 'alpha-backup.timer', '-n', '2000', '--no-pager', '-o', 'short-iso'],
@@ -422,91 +515,138 @@ test('a log line containing HTML is escaped (A15)', async (t) => {
   assert.match(body, /ok &lt;script&gt;alert\(&quot;x&quot;\)&lt;\/script&gt; &amp; &lt;img src=x onerror=y&gt;/);
 });
 
-test('a commit subject or branch containing HTML is escaped (A15)', async (t) => {
+test('whatever comes from a repo, a hook or a monitor is escaped wherever it shows (A14)', async (t) => {
   const root = makeRoot(t);
-  writeFixture(root);
-  const folder = '/var/lib/cbvps/status/alpha';
-  const snapshot = readFileSync(join(root, folder, 'snapshot'), 'utf8')
-    .replace('SUBJECT=Second commit', 'SUBJECT=<script>bad()</script>')
-    .replace('BRANCH=master', 'BRANCH="><b onclick=x>');
-  writeFileSync(join(root, folder, 'snapshot'), snapshot);
-  const { port } = await serve(t, root);
-  for (const path of ['/', '/project/alpha', '/project/alpha/confirm?action=redeploy']) {
-    const { body } = await send(port, path);
+  const bad = '<script>bad()</script>"\'><b onclick=x>';
+  const failed = [FAILED_AT, 'timer', 'deploy', ALPHA[1], ALPHA[0], 'failed', 'test', 5, '', logName(FAILED_AT)];
+  writeFixture(root, { alpha: { SUBJECT: bad, BRANCH: bad, TITLE: bad, SITE: bad, REPO_URL: `https://github.com/a/${bad}` }, server: { VERSION: bad, LATEST: bad, CHANNEL: bad, SUBJECT: bad, SITE: bad } });
+  writeStatus(root, 'alpha', { commits: ALPHA.map((hash) => [hash, bad, bad]), history: [failed] });
+  writeStatus(root, 'cbvps', { backup: ['2026-12-19T03:00:00Z', 'failed', bad] });
+  writeStatus(root, 'beta', { snapshot: { NAME: 'beta', NEEDS: bad } });
+  writeRootFile(root, `/var/log/cbvps/alpha/${logName(FAILED_AT)}`, `${bad}\n`);
+  writeMeasured(root, 'alpha', { ...measured({ name: 'alpha', now: NOW, down: true }), detail: bad, certificate: { host: bad, expires: 1, error: bad }, service: { active: bad, sub: bad }, outages: [{ start: 1766100000, end: null, detail: bad }] });
+  const { port } = await serve(t, root, { log: bad });
+  for (const path of ['/', '/project/alpha', '/project/beta', '/project/cbvps', '/project/alpha/logs', `/project/alpha/deploy-log?log=${logName(FAILED_AT)}`,
+    '/project/alpha/confirm?action=deploy', '/project/alpha/confirm?action=redeploy', `/project/alpha/confirm?action=rollback&value=${ALPHA[2]}`,
+    '/project/alpha/confirm?action=auto-update&value=on', '/project/cbvps/confirm?action=deploy']) {
+    const { status, body } = await send(port, path);
+    assert.equal(status, 200, path);
     assertNoScript(body);
     assert.match(body, /&lt;script&gt;bad\(\)&lt;\/script&gt;/, path);
+    assert.doesNotMatch(body, /<b onclick/, path);
   }
 });
 
-test('the confirm pages say exactly what will run (A16)', async (t) => {
+test('characters that hide or reorder text don\'t reach the page', async (t) => {
+  const root = makeRoot(t);
+  writeFixture(root, { alpha: { SUBJECT: 'Fix \u202egnihton\u202c \u0007\u001b[2Jx\u2066y' } });
+  const { port } = await serve(t, root);
+  const { body } = await send(port, '/project/alpha/confirm?action=redeploy');
+  assert.match(body, /Fix gnihton \[2Jxy/);
+  assert.doesNotMatch(body, /[\u0007\u001b\u202a-\u202e\u2066-\u2069]/);
+});
+
+test('links go only to the sites and to GitHub', async (t) => {
   const root = makeRoot(t);
   writeFixture(root);
   const { port } = await serve(t, root);
-  const deploy = (await send(port, '/project/alpha/confirm?action=deploy')).body;
-  assert.match(deploy, /<code>deploy alpha<\/code>/);
-  assert.match(deploy, /<dt>From<\/dt><dd><code>[0-9a-f]{7}<\/code> Second commit/);
-  assert.match(deploy, /<dt>To<\/dt><dd><code>[0-9a-f]{7}<\/code> Third commit/);
-  for (const step of ['backup', 'install', 'test', 'migrate', 'restart']) assert.match(deploy, new RegExp(step));
-  assert.match(deploy, /It fetches <code>master<\/code> from GitHub first/);
-  assert.match(deploy, /<input type="hidden" name="action" value="deploy">/);
+  const page = (await send(port, '/project/alpha')).body;
+  assert.ok(page.includes(`href="https://github.com/example/alpha/compare/${ALPHA[1]}...${ALPHA[0]}"`), 'what waits, to compare');
+  assert.ok(page.includes(`href="https://github.com/example/alpha/commit/${ALPHA[1]}"`));
+  assert.ok(page.includes('href="https://alpha.example.org/"'));
+  assert.equal(parseSnapshot('REPO_URL=https://github.com/example/alpha.git\n').repoUrl, 'https://github.com/example/alpha');
+  for (const url of ['http://github.com/a/b', 'https://github.com.evil.example/a/b', 'https://github.com/a/b/../../c', 'https://github.com/a/..', 'javascript:alert(1)', 'https://github.com/a/b?x', 'https://github.com/a/b#x', 'https://gitlab.com/a/b', 'https://github.com/a']) {
+    assert.equal(parseSnapshot(`REPO_URL=${url}\n`).repoUrl, null, url);
+  }
+  for (const site of ['evil.example/x', 'evil.example:80', '-x.example', 'a b', 'javascript:x', '.', 'x.']) {
+    assert.equal(parseSnapshot(`SITE=${site}\n`).site, null, site);
+  }
+});
 
-  const redeploy = (await send(port, '/project/alpha/confirm?action=redeploy')).body;
-  assert.match(redeploy, /<code>deploy alpha --current<\/code>/);
-  assert.match(redeploy, /<dt>Commit<\/dt><dd><code>[0-9a-f]{7}<\/code> Second commit/);
+test('the confirm pages say what will run, and post exactly that (A16)', async (t) => {
+  const root = makeRoot(t);
+  writeFixture(root);
+  const { port } = await serve(t, root);
+  /** @param {string} query @param {string} [name] */
+  const confirm = async (query, name = 'alpha') => (await send(port, `/project/${name}/confirm?${query}`)).body;
+  /** @param {string} body */
+  const inputs = (body) => [...body.matchAll(/<input type="hidden" name="(\w+)" value="([^"]*)">/g)].map(([, name, value]) => `${name}=${value}`).join('&');
+
+  const deploy = await confirm('action=deploy');
+  assert.match(deploy, /<dt>From<\/dt><dd><code class="hash">[0-9a-f]{7}<\/code> Second commit/);
+  assert.match(deploy, /<dt>To<\/dt><dd><code class="hash">[0-9a-f]{7}<\/code> Third commit/);
+  assert.match(deploy, /sudo deploy alpha</);
+  assert.match(deploy, /restarts <code>alpha\.service<\/code>/);
+  assert.equal(inputs(deploy), 'action=deploy');
+
+  const redeploy = await confirm('action=redeploy');
+  assert.match(redeploy, /deploy alpha --current/);
+  assert.match(redeploy, /fetches nothing/);
   assert.doesNotMatch(redeploy, /Third commit/, 'the newest commit has no part in it');
-  assert.match(redeploy, /It fetches nothing from GitHub/);
-  assert.doesNotMatch(redeploy, /the checkout/);
-  assert.match(deploy, /the checkout/);
-  for (const step of ['backup', 'install', 'test', 'migrate', 'restart']) assert.match(redeploy, new RegExp(step));
-  assert.match(redeploy, /<input type="hidden" name="action" value="redeploy">/);
+  assert.equal(inputs(redeploy), 'action=redeploy');
 
-  const restart = (await send(port, '/project/alpha/confirm?action=restart')).body;
-  assert.match(restart, /<code>deploy alpha --restart<\/code>/);
-  assert.match(restart, /restarts <code>alpha\.service<\/code> only/);
-
-  const rollback = (await send(port, `/project/alpha/confirm?action=rollback&commit=${ALPHA[2]}`)).body;
-  assert.match(rollback, new RegExp(`<code>deploy alpha ${ALPHA[2]}</code>`));
-  assert.match(rollback, /holds automatic deploys/);
-  assert.match(rollback, new RegExp(`name="commit" value="${ALPHA[2]}"`));
-
-  const server = (await send(port, '/project/cbvps/confirm?action=deploy')).body;
-  assert.match(server, /<code>deploy cbvps<\/code>/);
-  assert.match(server, /revert it on <code>master<\/code>/);
+  assert.equal(inputs(await confirm('action=restart')), 'action=restart');
+  const rollback = await confirm(`action=rollback&value=${ALPHA[2]}`);
+  assert.match(rollback, /on hold there/);
+  assert.match(rollback, /data isn&#39;t rolled back|data isn't rolled back/);
+  assert.equal(inputs(rollback), `action=rollback&value=${ALPHA[2]}`);
+  const park = await confirm('action=park');
+  assert.match(park, /takes <strong>alpha\.example\.org<\/strong> down/);
+  assert.equal(inputs(park), 'action=park');
+  const off = await confirm('action=auto-update&value=off');
+  assert.match(off, /unlike a hold/);
+  assert.equal(inputs(off), 'action=auto-update&value=off');
+  assert.match(await confirm('action=auto-update&value=on'), /1 commit waiting now go out|go out on the next pass/);
+  assert.equal(inputs(await confirm('action=backup', 'cbvps')), 'action=backup');
+  assert.match(await confirm('action=deploy', 'cbvps'), /Upgrade cbvps\?/);
 
   for (const path of [
     '/project/cbvps/confirm?action=redeploy',
     '/project/cbvps/confirm?action=restart',
-    `/project/cbvps/confirm?action=rollback&commit=${fakeHash('cbvps')}`,
+    '/project/cbvps/confirm?action=park',
+    `/project/cbvps/confirm?action=rollback&value=${fakeHash('cbvps')}`,
+    '/project/alpha/confirm?action=backup',
+    '/project/alpha/confirm?action=auto-update',
+    '/project/alpha/confirm?action=auto-update&value=maybe',
     '/project/alpha/confirm?action=stop',
+    '/project/alpha/confirm?action=constructor',
     '/project/alpha/confirm',
-    `/project/alpha/confirm?action=rollback&commit=${fakeHash('elsewhere')}`,
-    `/project/alpha/confirm?action=rollback&commit=${ALPHA[2].slice(0, 7)}`,
-    `/project/alpha/confirm?action=rollback&commit=${ALPHA[2].toUpperCase()}`,
+    `/project/alpha/confirm?action=rollback&value=${fakeHash('elsewhere')}`,
+    `/project/alpha/confirm?action=rollback&value=${ALPHA[2].slice(0, 7)}`,
+    `/project/alpha/confirm?action=rollback&value=${ALPHA[2].toUpperCase()}`,
   ]) {
     assert.equal((await send(port, path)).status, 400, path);
   }
 });
 
-test('the rollback list is the history\'s commits and the branch\'s, each with its subject (A17)', async (t) => {
+test('the rollback list is the history\'s commits and the branch\'s, without the one deployed (A17)', async (t) => {
   const root = makeRoot(t);
   writeFixture(root);
   const { port } = await serve(t, root);
-  const page = (await send(port, '/project/alpha')).body;
-  for (const hash of ALPHA) assert.match(page, new RegExp(`action=rollback&amp;commit=${hash}`), hash);
-  assert.match(page, /First commit/);
-  assert.match(page, /subject not in the last 20 commits/, 'a history commit older than the commits file');
+  const list = section((await send(port, '/project/alpha')).body, 'Roll back');
+  assert.deepEqual([...list.matchAll(/action=rollback&amp;value=([0-9a-f]{40})/g)].map((match) => match[1]), [ALPHA[2], ALPHA[3], ALPHA[0]],
+    'what ran and worked first, what failed last');
+  assert.match(list, /First commit/);
+  assert.match(list, /older than the last 20 commits/, 'a history commit older than the commits file');
+  assert.match(list, /failed at test/);
 });
 
 test('a request file has exactly the contract\'s name and content', async (t) => {
   const root = makeRoot(t);
   writeFixture(root);
   const { port } = await serve(t, root);
+  /** @type {Array<{ name: string, form: Record<string, string>, content: string }>} */
   const cases = [
     { name: 'alpha', form: { action: 'deploy' }, content: 'deploy\n' },
     { name: 'alpha', form: { action: 'redeploy' }, content: 'redeploy\n' },
     { name: 'alpha', form: { action: 'restart' }, content: 'restart\n' },
-    { name: 'alpha', form: { action: 'rollback', commit: ALPHA[3] }, content: `rollback ${ALPHA[3]}\n` },
+    { name: 'alpha', form: { action: 'rollback', value: ALPHA[3] }, content: `rollback ${ALPHA[3]}\n` },
+    { name: 'alpha', form: { action: 'park' }, content: 'park\n' },
+    { name: 'alpha', form: { action: 'auto-update', value: 'on' }, content: 'auto-update on\n' },
+    { name: 'alpha', form: { action: 'auto-update', value: 'off' }, content: 'auto-update off\n' },
     { name: 'cbvps', form: { action: 'deploy' }, content: 'deploy\n' },
+    { name: 'cbvps', form: { action: 'auto-update', value: 'off' }, content: 'auto-update off\n' },
+    { name: 'cbvps', form: { action: 'backup' }, content: 'backup\n' },
   ];
   for (const { name, form, content } of cases) {
     const reply = await post(port, name, form);
@@ -526,17 +666,23 @@ test('an action that isn\'t the project\'s, or a commit not in its list, writes 
   const bad = [
     ['alpha', { action: 'stop' }],
     ['alpha', { action: 'rollback' }],
-    ['alpha', { action: 'rollback', commit: fakeHash('not in the list') }],
-    ['alpha', { action: 'rollback', commit: `${ALPHA[2]}\nredeploy` }],
+    ['alpha', { action: 'rollback', value: fakeHash('not in the list') }],
+    ['alpha', { action: 'rollback', value: `${ALPHA[2]}\nredeploy` }],
     ['alpha', { action: 'redeploy\nrestart' }],
+    ['alpha', { action: 'auto-update', value: 'on\npark' }],
+    ['alpha', { action: 'backup' }],
     ['cbvps', { action: 'redeploy' }],
+    ['cbvps', { action: 'park' }],
     ['cbvps', { action: 'restart' }],
   ];
   for (const [name, form] of bad) {
     const reply = await post(port, /** @type {string} */ (name), /** @type {Record<string, string>} */ (form));
     assert.equal(reply.status, 400, JSON.stringify(form));
   }
+  assert.equal((await send(port, '/project/alpha/action', { method: 'POST', headers: { Origin: `http://localhost:${port}` }, body: `action=deploy&x=${'y'.repeat(5000)}` })).status, 413);
   assert.deepEqual(spool(root), []);
+  writeFixture(root, { server: { BACKUPS: '' } });
+  assert.equal((await post(port, 'cbvps', { action: 'backup' })).status, 400, 'no backups are set up');
 });
 
 test('a second request is refused while one is queued or running (A12)', async (t) => {
@@ -545,7 +691,7 @@ test('a second request is refused while one is queued or running (A12)', async (
   const { port } = await serve(t, root);
   assert.equal((await post(port, 'alpha', { action: 'restart' })).status, 303);
   const page = (await send(port, '/project/alpha')).body;
-  assert.match(page, /A request is queued/);
+  assert.match(page, /Queued/);
   assert.match(page, /http-equiv="refresh"/);
   const second = await post(port, 'alpha', { action: 'redeploy' });
   assert.equal(second.status, 409);
@@ -561,9 +707,10 @@ test('a second request is refused while one is queued or running (A12)', async (
   assert.match(running.body, /restart of alpha is running/);
   assert.deepEqual(spool(root), []);
   const busy = (await send(port, '/project/alpha')).body;
-  assert.match(busy, /A restart is running<\/strong>, started by admin/);
+  assert.match(busy, /Restarting<\/h2>/);
+  assert.match(busy, /Started by this page/);
   assert.match(busy, /http-equiv="refresh"/);
-  assert.doesNotMatch(busy, /class="button"/);
+  assert.doesNotMatch(busy, /class="button/);
   assert.doesNotMatch((await send(port, '/project/alpha/confirm?action=redeploy')).body, /<form/);
 
   // Another project is not held up
@@ -606,7 +753,7 @@ test('a GET (or anything but POST) to the action route changes nothing', async (
       method, headers: { Origin: `http://localhost:${port}` },
     });
     assert.equal(reply.status, 405, method);
-    assert.equal(reply.headers.allow, 'POST');
+    assert.match(reply.headers.allow ?? '', /POST/);
   }
   assert.equal((await send(port, '/project/alpha', { method: 'POST', headers: { Origin: `http://localhost:${port}` } })).status, 405);
   assert.deepEqual(spool(root), []);
@@ -620,7 +767,7 @@ test('a name is checked against the pattern and the project list before any path
   const { port, calls } = await serve(t, root);
   const names = ['Alpha', 'retired', 'gamma', '...', '..%2F..%2Fetc', 'alpha%00', '-alpha', 'al_pha', '%E2%80%8Balpha', 'alpha.service'];
   for (const name of names) {
-    for (const rest of ['', '/logs', '/confirm?action=restart', '/deploy-log?at=x']) {
+    for (const rest of ['', '/logs', '/confirm?action=restart', '/deploy-log?log=x']) {
       const reply = await send(port, `/project/${name}${rest}`);
       assert.equal(reply.status, 404, `${name}${rest}`);
     }
@@ -639,6 +786,7 @@ test('the stylesheet is the only style, served as a file', async (t) => {
   assert.match(css.body, /prefers-color-scheme: dark/);
   assert.doesNotMatch(css.body, /@import|url\(/, 'nothing from another host (C9)');
   assert.equal((await send(port, '/css/Missing.css')).status, 404);
+  assert.equal((await send(port, '/js/Passkeys.js')).status, 404, 'no script at all over SSH');
 });
 
 test('on a Unix socket, a stale socket is replaced and the new one is 660 (A2)', { skip: process.platform === 'win32' }, async (t) => {
@@ -669,9 +817,24 @@ test('on a Unix socket, a stale socket is replaced and the new one is 660 (A2)',
   assert.equal(readFileSync(notSocket, 'utf8'), 'keep me');
 });
 
+/** @param {import('node:http').Server} server @returns {Promise<number>} */
+const connections = (server) => new Promise((done) => server.getConnections((_, count) => done(count)));
+
+test('a unit\'s log is cut to its end when an app writes endless lines', async () => {
+  const stdout = `${'"'.repeat(2_000_000)}the end`;
+  const log = await unitLog(async () => ({ ok: true, stdout, error: '' }), 'alpha.service', 100);
+  assert.ok(log.stdout.length <= 512 * 1024 && log.stdout.endsWith('the end'));
+});
+
 test('the health check asks 127.0.0.1 for a 200, and gives up on no answer', async (t) => {
   const app = createServer((req, res) => {
     if (req.url === '/hang') return;
+    if (req.url === '/endless') {
+      res.writeHead(200);
+      res.on('close', () => clearInterval(endless));
+      const endless = setInterval(() => res.write('x'), 5);
+      return;
+    }
     res.writeHead(req.url === '/healthz' ? 200 : 500);
     res.end();
   });
@@ -683,102 +846,120 @@ test('the health check asks 127.0.0.1 for a 200, and gives up on no answer', asy
   assert.deepEqual(await realHealthCheck(port, '/healthz'), { ok: true, detail: '200' });
   assert.deepEqual(await realHealthCheck(port, '/broken'), { ok: false, detail: 'HTTP 500' });
   assert.equal((await realHealthCheck(port, '/hang')).ok, false);
+  assert.equal((await realHealthCheck(port, '/endless')).ok, true);
+  for (let tries = 0; tries < 100 && (await connections(app)) > 0; tries += 1) await new Promise((done) => setTimeout(done, 20));
+  assert.equal(await connections(app), 0, 'it hangs up once it has the status');
   const closed = createServer();
   const closedPort = await listenOnPort(closed, 0);
   await new Promise((done) => closed.close(() => done(undefined)));
   assert.deepEqual(await realHealthCheck(closedPort, '/healthz'), { ok: false, detail: 'ECONNREFUSED' });
 });
 
-test('the host numbers are read live, and the timer from systemd', async (t) => {
+test('the host numbers are read live when the monitor has none', async (t) => {
   const root = makeRoot(t);
   writeRootFile(root, '/run/reboot-required', '*** System restart required ***\n');
-  /** @type {Call[]} */
-  const calls = [];
-  const numbers = await realHostNumbers(makePaths(root), async (command, args) => {
-    calls.push({ command, args });
-    return { ok: true, stdout: 'LastTriggerUSec=@1766145600\n', error: '' };
-  });
+  const numbers = await realHostNumbers(makePaths(root));
   assert.ok(numbers.disk && numbers.disk.total > 0);
   assert.ok(numbers.memory && numbers.memory.total > 0);
   assert.ok(numbers.uptime !== null && numbers.uptime > 0);
   assert.equal(numbers.rebootPending, true);
-  assert.equal(numbers.timerLastRun, 1766145600000);
-  assert.deepEqual(calls.map((call) => [call.command, ...call.args]), [
-    ['systemctl', 'show', 'cbvps-deploy.timer', '--property=LastTriggerUSec', '--timestamp=unix', '--no-pager'],
-  ]);
 });
 
-test('a static project shows no service and has no restart (host.md H24)', async (t) => {
+test('systemd\'s answer about a service, and its ways of saying it has none', async () => {
+  /** @param {string} stdout @param {boolean} [ok] */
+  const ask = (stdout, ok = true) => serviceState(async () => ({ ok, stdout, error: '' }), 'alpha.service');
+  assert.deepEqual(await ask('ActiveState=active\nSubState=running\nStateChangeTimestamp=@1766140000\nNRestarts=2\nMemoryCurrent=1048576\n'),
+    { active: 'active', sub: 'running', since: 1766140000000, restarts: 2, memory: 1048576, cpu: null });
+  assert.deepEqual(await ask('ActiveState=inactive\nSubState=dead\nStateChangeTimestamp=\nNRestarts=0\nMemoryCurrent=18446744073709551615\n'),
+    { active: 'inactive', sub: 'dead', since: null, restarts: 0, memory: null, cpu: null });
+  assert.equal(await ask('', false), null);
+});
+
+test('health is the monitor\'s, and looked at live when that is missing or more than five minutes old (A8)', async (t) => {
   const root = makeRoot(t);
   writeFixture(root);
-  const file = join(root, '/var/lib/cbvps/status/alpha/snapshot');
-  writeFileSync(file, readFileSync(file, 'utf8').replace('PORT=3101\nHEALTH_PATH=/healthz\n', 'PORT=\nHEALTH_PATH=\nSTATIC=1\n'));
-  const { port, calls } = await serve(t, root);
+  const { port, calls } = await serve(t, root, { health: { ok: false, detail: 'HTTP 500' } });
+  const fresh = (await send(port, '/project/alpha')).body;
+  assert.match(fresh, /badge-ok">Up</);
+  assert.match(fresh, /99\.\d\d%/);
+  for (const text of ['Response time', '2026-12-07 12:00 UTC', '38 min', 'no answer in 5 s', '62 days']) assert.ok(fresh.includes(text), text);
+  assert.deepEqual(calls, []);
 
+  writeMeasured(root, 'alpha', { ...measured({ name: 'alpha', now: NOW }), checked: NOW / 1000 - 301 });
+  const stale = (await send(port, '/project/alpha')).body;
+  assert.match(stale, /badge-bad">Down</);
+  assert.match(stale, /HTTP 500/);
+  assert.match(stale, /99\.\d\d%/, 'what it measured before still shows');
+  assert.ok(calls.some((/** @type {Call} */ call) => call.command === 'systemctl' && call.args[1] === 'alpha.service'));
+
+  rmSync(join(root, '/var/lib/cbvps-monitor/alpha.json'));
+  assert.match((await send(port, '/')).body, /1 down/);
+});
+
+test('uptime is never rounded up to 100%', () => {
+  const data = parseMeasured({ checked: 1766130000, days: [{ day: '2025-12-19', checks: 43200, ok: 43199, ms: 1 }] });
+  assert.equal(data?.days[0].ok, 43199);
+  assert.equal(formatUptime({ checks: 43200, ok: 43199 }), '99.99%');
+  assert.equal(formatUptime({ checks: 5, ok: 5 }), '100%');
+  assert.equal(formatUptime(null), null);
+});
+
+test('a static project has no service to show or restart (host.md H24)', async (t) => {
+  const root = makeRoot(t);
+  writeFixture(root, { alpha: { PORT: '', HEALTH_PATH: '', STATIC: 1 } });
+  rmSync(join(root, '/var/lib/cbvps-monitor/alpha.json'));
+  const { port, calls } = await serve(t, root);
   const page = (await send(port, '/project/alpha')).body;
-  assert.match(page, /<span class="badge badge-ok">static<\/span>/);
-  assert.match(page, /none: a static project, whose files Caddy serves/);
+  assert.match(page, /badge-ok">Static</);
   assert.match(page, /confirm\?action=deploy/);
   assert.match(page, /confirm\?action=redeploy/);
   assert.doesNotMatch(page, /confirm\?action=restart/);
-  assert.ok(!calls.some((call) => call.args.includes('alpha.service')), 'systemd isn\'t asked about a service it doesn\'t have');
-
+  assert.deepEqual(calls, [], 'systemd isn\'t asked about a service it doesn\'t have');
   assert.equal((await send(port, '/project/alpha/confirm?action=restart')).status, 400);
-  const redeploy = (await send(port, '/project/alpha/confirm?action=redeploy')).body;
-  assert.match(redeploy, /alpha is static, so nothing is restarted/);
+  assert.match((await send(port, '/project/alpha/confirm?action=redeploy')).body, /There is no service to restart/);
 });
 
-test('each card and project page links to the site, but not for a project that is parked or not deployed yet (A8)', async (t) => {
+test('a parked project says so, has no site, restart or park, and either deploy brings it back (host.md H23)', async (t) => {
   const root = makeRoot(t);
-  writeFixture(root);
-  const { port } = await serve(t, root);
-  const domain = /^DOMAIN=(\S+)$/m.exec(readFileSync(new URL('../host/host.conf', import.meta.url), 'utf8'))?.[1];
-  assert.ok(domain);
-  const alpha = `<a href="https://alpha.${domain}/">alpha.${domain}</a>`;
-  const landing = `<a href="https://${domain}/">${domain}</a>`;
-  const overview = (await send(port, '/')).body;
-  assert.ok(overview.includes(alpha), overview);
-  assert.ok(overview.includes(landing), 'the server repo links the landing page');
-  assert.ok(!overview.includes('https://beta.'), 'beta has no status yet');
-  assert.ok((await send(port, '/project/alpha')).body.includes(alpha));
-  assert.ok((await send(port, '/project/cbvps')).body.includes(landing));
-
-  const file = join(root, '/var/lib/cbvps/status/alpha/snapshot');
-  writeFileSync(file, `${readFileSync(file, 'utf8')}PARKED=2026-12-19T11:00:00Z\n`);
-  assert.ok(!(await send(port, '/')).body.includes('https://alpha.'), 'a parked project has no site');
-  assert.ok(!(await send(port, '/project/alpha')).body.includes('https://alpha.'));
+  writeFixture(root, { alpha: { PARKED: '2026-12-19T11:00:00Z' } });
+  writeHistory(root, [['2026-12-19T11:00:00Z', 'hand', 'park', ALPHA[1], ALPHA[1], 'ok', '', 1, '', '']]);
+  const { port, calls } = await serve(t, root);
+  assert.match((await send(port, '/')).body, /1 not deployed<\/span><span class="muted">, <\/span><span class="is-muted">1 parked/);
+  const page = (await send(port, '/project/alpha')).body;
+  assert.match(page, /Parked <time/);
+  assert.match(page, />Bring it back</);
+  assert.doesNotMatch(page, /https:\/\/alpha\.example\.org/);
+  assert.doesNotMatch(page, /confirm\?action=(restart|park)/);
+  for (const action of ['restart', 'park']) assert.equal((await send(port, `/project/alpha/confirm?action=${action}`)).status, 400);
+  for (const action of ['deploy', 'redeploy']) {
+    assert.match((await send(port, `/project/alpha/confirm?action=${action}`)).body, /alpha is parked: this puts its service, jobs and site back/, action);
+  }
+  assert.deepEqual(calls, []);
 });
 
-test('on hold, fetching and deploying says it releases the hold, and redeploying the current commit says it stays', async (t) => {
+test('a hold and auto update are told apart: a deploy releases one and leaves the other (host.md H33)', async (t) => {
   const root = makeRoot(t);
-  writeFixture(root);
-  const file = join(root, '/var/lib/cbvps/status/alpha/snapshot');
-  writeFileSync(file, readFileSync(file, 'utf8').replace(/^HOLD=.*$/m, `HOLD=${ALPHA[1]}`));
+  writeFixture(root, { alpha: { HOLD: ALPHA[1] } });
   const { port } = await serve(t, root);
+  assert.match((await send(port, '/project/alpha')).body, /It starts working again once the hold is released/);
   assert.match((await send(port, '/project/alpha/confirm?action=deploy')).body, /It releases the hold at/);
   const redeploy = (await send(port, '/project/alpha/confirm?action=redeploy')).body;
   assert.match(redeploy, /The hold at <code>[0-9a-f]{7}<\/code> stays/);
-  assert.doesNotMatch(redeploy, /releases the hold/);
+
+  writeFixture(root, { alpha: { AUTO_UPDATE: 'off' } });
+  const page = (await send(port, '/project/alpha')).body;
+  assert.match(page, /Auto update is <span class="warn">off<\/span>/);
+  assert.match(page, /confirm\?action=auto-update&amp;value=on/);
+  assert.match(page, /unlike a hold, which the next deploy releases/);
 });
 
-test('a parked project says so, lists the park in its history, and either deploy brings it back (host.md H23)', async (t) => {
+test('settings show as names with set, empty or missing, and never a value', async (t) => {
   const root = makeRoot(t);
   writeFixture(root);
-  const folder = join(root, '/var/lib/cbvps/status/alpha');
-  writeFileSync(join(folder, 'snapshot'), `${readFileSync(join(folder, 'snapshot'), 'utf8')}PARKED=2026-12-19T11:00:00Z\n`);
-  writeFileSync(join(folder, 'history'),
-    `${readFileSync(join(folder, 'history'), 'utf8')}${['2026-12-19T11:00:00Z', 'hand', 'park', ALPHA[1], ALPHA[1], 'ok', '', 1].join('\t')}\n`);
+  writeStatus(root, 'alpha', { settings: [['SECRET', 'set'], ['SMTP_URL', 'missing'], ['OTHER', 'empty']] });
+  writeRootFile(root, '/etc/alpha/env', 'SECRET=hunter2\n');
   const { port } = await serve(t, root);
-
-  const overview = (await send(port, '/')).body;
-  assert.match(overview, /<span class="badge badge-muted">parked<\/span>/);
-  const page = (await send(port, '/project/alpha')).body;
-  assert.match(page, /<dt>Parked<\/dt>/);
-  assert.match(page, /<td>park<\/td>/);
-  assert.doesNotMatch(page, /confirm\?action=restart/);
-  assert.equal((await send(port, '/project/alpha/confirm?action=restart')).status, 400);
-  for (const action of ['deploy', 'redeploy']) {
-    assert.match((await send(port, `/project/alpha/confirm?action=${action}`)).body,
-      /alpha is parked: this installs its files again and brings it back/, action);
-  }
+  const settings = section((await send(port, '/project/alpha')).body, 'Settings');
+  assert.deepEqual([...settings.matchAll(/<code>(\w+)<\/code> <span class="\w+">(\w+)</g)].map(([, name, state]) => `${name} ${state}`),
+    ['SMTP_URL missing', 'OTHER empty', 'SECRET set']);
 });

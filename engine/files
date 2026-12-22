@@ -1,15 +1,30 @@
-# The files the server repo's deploy installs (host.md H12): source in the repo, where it goes on the server, mode.
-# {{KEY}} in a file is filled in from host/host.conf.
-host/Caddyfile etc/caddy/Caddyfile 644
-host/cbvps.caddy etc/caddy/sites/cbvps.caddy 644
-host/journald.conf etc/systemd/journald.conf.d/cbvps.conf 644
-host/cbvps-setup usr/local/bin/cbvps-setup 755
+# What an upgrade of cbvps copies onto the server as it is (host.md H12): source in the repo, where it goes, mode.
+# What depends on the server's config the engine writes itself (engine/lib/render.sh).
+engine/lib/remove.sh usr/local/lib/cbvps/lib/remove.sh 644
+engine/lib/common.sh usr/local/lib/cbvps/lib/common.sh 644
+engine/lib/render.sh usr/local/lib/cbvps/lib/render.sh 644
+engine/lib/status.sh usr/local/lib/cbvps/lib/status.sh 644
+engine/lib/project.sh usr/local/lib/cbvps/lib/project.sh 644
+engine/lib/migrate.sh usr/local/lib/cbvps/lib/migrate.sh 644
+engine/lib/server.sh usr/local/lib/cbvps/lib/server.sh 644
+engine/lib/requests.sh usr/local/lib/cbvps/lib/requests.sh 644
+engine/lib/backup.sh usr/local/lib/cbvps/lib/backup.sh 644
 engine/deploy.sh usr/local/lib/cbvps/deploy.sh 755
+engine/cbvps usr/local/bin/cbvps 755
 engine/deploy usr/local/bin/deploy 755
 engine/add-site usr/local/bin/add-site 755
 engine/remove-site usr/local/bin/remove-site 755
+host/cbvps-setup usr/local/bin/cbvps-setup 755
+host/release-signers etc/cbvps/release-signers 644
+host/journald.conf etc/systemd/journald.conf.d/cbvps.conf 644
 engine/cbvps-deploy.service etc/systemd/system/cbvps-deploy.service 644
 engine/cbvps-deploy.timer etc/systemd/system/cbvps-deploy.timer 644
+engine/cbvps-backup.service etc/systemd/system/cbvps-backup.service 644
+engine/cbvps-backup.timer etc/systemd/system/cbvps-backup.timer 644
 engine/cbvps-admin.service etc/systemd/system/cbvps-admin.service 644
+engine/cbvps-admin-web.service etc/systemd/system/cbvps-admin-web.service 644
 engine/cbvps-admin-run.path etc/systemd/system/cbvps-admin-run.path 644
 engine/cbvps-admin-run.service etc/systemd/system/cbvps-admin-run.service 644
+engine/cbvps-ports.service etc/systemd/system/cbvps-ports.service 644
+engine/cbvps-monitor.service etc/systemd/system/cbvps-monitor.service 644
+engine/cbvps-monitor.timer etc/systemd/system/cbvps-monitor.timer 644

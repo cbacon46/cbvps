@@ -6,5 +6,8 @@ skills-lock.json
 # Ignore VS Code workspace settings
 *.code-workspace
 
+# The owner's servers (servers.conf.example): addresses stay out of the repo (host.md H38)
+servers.conf
+
 # Packages (there are none; kept so one added later isn't committed by accident)
 node_modules/

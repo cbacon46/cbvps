@@ -1,8 +1,8 @@
 {
   "name": "cbvps",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
-  "description": "The server repo for the VPS: host setup, shared Caddy config, the deploy engine, and the landing page at cbvps.tech",
+  "description": "Turns an Ubuntu server into a place to deploy projects to: push, and it is live",
   "license": "UNLICENSED",
   "type": "module",
   "engines": {
@@ -12,6 +12,7 @@
     "preview": "node scripts/Preview.js",
     "preview:admin": "node scripts/PreviewAdmin.js",
     "admin": "node scripts/Admin.js",
+    "promote": "node scripts/Promote.js",
     "new-project": "node scripts/NewProject.js",
     "test": "node --test"
   }

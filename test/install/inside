@@ -1,0 +1,298 @@
+#!/usr/bin/env bash
+# What test/install/run does inside its container. It changes the whole machine, so it refuses to run anywhere else.
+set -euo pipefail
+
+DOMAIN=cbvps.test
+ORIGINS=/origins
+CHECKS=0
+
+main() {
+  if [[ ! -f /.dockerenv || ! -f /root/cbvps.bundle ]]; then
+    echo 'This is only for the container test/install/run makes.' >&2
+    exit 1
+  fi
+  trap 'if [[ $? -ne 0 ]]; then trouble; fi' EXIT
+  prepare
+  installing
+  the_server
+  the_admin_page
+  a_project
+  a_bad_commit
+  a_static_project
+  monitoring
+  backing_up
+  the_timer
+  again
+  uninstalling
+  echo "All $CHECKS checks passed."
+}
+
+step() { printf '\n== %s\n' "$*"; }
+# check <what it means> <command...>
+check() {
+  local what=$1
+  shift
+  if "$@" >/tmp/check.out 2>&1; then
+    CHECKS=$((CHECKS + 1))
+    echo "  ok  $what"
+  else
+    echo "  FAILED  $what: $*" >&2
+    cat /tmp/check.out >&2
+    exit 1
+  fi
+}
+not() { if "$@"; then return 1; fi; }
+# The first command's output holds the text.
+says() { grep -qF -- "$1" <<<"$("${@:2}" 2>&1)"; }
+within() {
+  local seconds=$1 end
+  end=$((SECONDS + seconds))
+  shift
+  until "$@" >/dev/null 2>&1; do
+    if ((SECONDS > end)); then return 1; fi
+    sleep 0.5
+  done
+}
+# A page through Caddy, on its own certificate, after any redirect.
+page() { curl -skSL --max-time 10 --resolve "*:443:127.0.0.1" "https://$1"; }
+status_of() { curl -sk --max-time 10 -o /dev/null -w '%{http_code}' --resolve '*:443:127.0.0.1' "https://$1"; }
+is_status() { [[ $(status_of "$2") == "$1" ]]; }
+
+trouble() {
+  echo '---- What the server says' >&2
+  systemctl --failed --no-pager >&2 || true
+  journalctl --no-pager -n 60 -p notice _TRANSPORT=stdout + _TRANSPORT=syslog + _TRANSPORT=journal >&2 || true
+}
+
+commit() {
+  local work=/root/work/$1
+  git -C "$work" add -A
+  git -C "$work" commit -q -m "$2"
+  git -C "$work" push -q origin HEAD:master
+}
+
+prepare() {
+  step 'A bare server'
+  git config --system user.name Test
+  git config --system user.email test@example.org
+  git config --system init.defaultBranch master
+  # The projects' accounts fetch from folders here, not from GitHub.
+  git config --system --add safe.directory '*'
+  mkdir -p $ORIGINS /root/work /root/.ssh
+  git clone -q --bare /root/cbvps.bundle $ORIGINS/cbvps.git
+  git -C $ORIGINS/cbvps.git update-ref refs/heads/master HEAD
+  git -C $ORIGINS/cbvps.git symbolic-ref HEAD refs/heads/master
+  ssh-keygen -q -t ed25519 -N '' -f /root/key
+  { echo "command=\"echo no\" ssh-ed25519 AAAAnotthisone cloud"; cat /root/key.pub; } >/root/.ssh/authorized_keys
+
+  local name
+  for name in demo page; do
+    git init -q --bare $ORIGINS/$name.git
+    git clone -q $ORIGINS/$name.git /root/work/$name 2>/dev/null
+    mkdir -p /root/work/$name/deploy/hooks
+  done
+  cat >/root/work/demo/server.js <<'JS'
+const { createServer } = require('node:http');
+const { writeFileSync, readFileSync } = require('node:fs');
+const data = process.env.DATA_DIR + '/count';
+createServer((request, response) => {
+  if (request.url === '/healthz') return response.writeHead(200).end('ok');
+  if (request.url === '/add') writeFileSync(data, 'kept');
+  let stored = ''; try { stored = readFileSync(data, 'utf8'); } catch {}
+  let escaped = 'no'; try { writeFileSync(__dirname + '/x', ''); escaped = 'yes'; } catch {}
+  let secrets = 'no'; try { readFileSync('/etc/cbvps/host.conf'); secrets = 'yes'; } catch {}
+  response.end(`version 1 greeting=${process.env.GREETING} data=${stored} wrote-code=${escaped} read-secrets=${secrets} uid=${process.getuid()}`);
+}).listen(process.env.PORT, process.env.HOST);
+JS
+  printf '%s\n' NAME=demo TITLE=Demo 'DESCRIPTION=A <small> app' 'START=node server.js' \
+    'JOB_TICK=*-*-* 04:00:00 | touch /var/lib/demo/ticked' >/root/work/demo/deploy/app.conf
+  echo 'GREETING=' >/root/work/demo/.env.example
+  # What a hook must and mustn't be able to do, and something left running after it.
+  cat >/root/work/demo/deploy/hooks/test <<'SH'
+node --check server.js
+listen() { node -e 'require("net").createServer().on("error", (e) => { console.log(e.code); }).listen(+process.argv[1], "127.0.0.1", function () { console.log("yes"); this.close(); })' "$1"; }
+{ echo "any-port=$(listen 0) clone=$(ls /srv/demo/repo 2>/dev/null | wc -l) home=$HOME"; } >"$DATA_DIR/hook"
+(trap '' HUP; exec -a left-by-a-hook sleep 1000) >/dev/null 2>&1 &
+SH
+  commit demo 'First'
+  printf '%s\n' NAME=page TITLE=Page >/root/work/page/deploy/app.conf
+  mkdir /root/work/page/public
+  echo 'a static page' >/root/work/page/public/index.html
+  commit page 'First'
+}
+
+installing() {
+  step 'Installing'
+  printf '%s\n' ADMIN_USER=owner DOMAIN=$DOMAIN CERT_EMAIL=me@example.org CHANNEL=edge CERTS=internal BACKUP_TARGET=/backups >/root/host.conf
+  git -C $ORIGINS/cbvps.git show HEAD:install.sh >/root/install.sh
+  printf '%s\n' ADMIN_USER=root DOMAIN=$DOMAIN CERT_EMAIL=me@example.org CHANNEL=edge >/root/bad.conf
+  check 'a bad config is refused' not env CBVPS_REPO=$ORIGINS/cbvps.git bash /root/install.sh --config /root/bad.conf
+  check 'and nothing was changed' not test -e /etc/cbvps
+  check '--check changes nothing' bash /srv/cbvps/host/cbvps-setup --config /root/host.conf --check
+  check 'nor did that' not id owner
+  # Piped, as `curl | bash` is, and with a mask that would hide everything from everyone.
+  umask 077
+  CBVPS_REPO=$ORIGINS/cbvps.git bash -s -- --config /root/host.conf </root/install.sh
+  umask 022
+}
+
+the_server() {
+  step 'The server'
+  local unit
+  for unit in caddy.service cbvps-deploy.timer cbvps-monitor.timer cbvps-backup.timer cbvps-admin.service cbvps-admin-web.service cbvps-admin-run.path cbvps-ports.service fail2ban.service; do
+    check "$unit is running" systemctl is-active --quiet "$unit"
+  done
+  check 'the admin account has root'\''s key, and only that one' diff /root/key.pub /home/owner/.ssh/authorized_keys
+  check 'it can use sudo' says root sudo -u owner sudo -n whoami
+  check 'no password sign-in' says 'passwordauthentication no' sshd -T
+  check 'no root sign-in' says 'permitrootlogin no' sshd -T
+  check 'the firewall is on, with SSH open' says '22/tcp' ufw status
+  check 'the config is root'\''s' test "$(stat -c '%U %a' /etc/cbvps/host.conf)" = 'root 600'
+  check 'the landing page is served' within 20 says "<h1>$DOMAIN</h1>" page $DOMAIN/
+  check 'hidden from search engines' says 'noindex' curl -skI --resolve '*:443:127.0.0.1' https://$DOMAIN/
+  check 'everything is as it should be' says 'ok    the Caddy config' cbvps doctor
+}
+
+the_admin_page() {
+  step 'The admin page'
+  check 'the web page asks for a passkey' within 20 says passkey page admin.$DOMAIN/
+  check 'the web page gives nothing away before that' not says 'cbvps deploy' page admin.$DOMAIN/project/cbvps
+  check 'the tunnel page is open to the admin account' says "$DOMAIN" sudo -u owner curl -sS --unix-socket /run/cbvps-admin/admin.sock http://localhost/
+  check 'and not to Caddy' not setpriv --reuid=caddy --regid=caddy --init-groups curl -sS --unix-socket /run/cbvps-admin/admin.sock http://localhost/
+  check 'nor to anyone else' not setpriv --reuid=nobody --regid=nogroup --init-groups curl -sS --unix-socket /run/cbvps-web/web.sock http://localhost/
+  check 'a one-time link can be made' says "https://admin.$DOMAIN/enroll#" cbvps admin-link
+  check 'the passkeys are the admin page'\''s alone' test "$(stat -c '%U %a' /var/lib/cbvps-admin)" = 'cbvps-admin 700'
+}
+
+a_project() {
+  step 'A project'
+  # Its settings are asked for; Enter goes on without them.
+  echo | cbvps add demo $ORIGINS/demo.git
+  echo 'GREETING=hello' >/etc/demo/env
+  check 'it restarts' cbvps restart demo
+  check 'it is served' within 20 says 'greeting=hello' page demo.$DOMAIN/
+  check 'it can'\''t change its code' says 'wrote-code=no' page demo.$DOMAIN/
+  check 'it can'\''t read the server'\''s secrets' says 'read-secrets=no' page demo.$DOMAIN/
+  check 'it keeps its data' says 'data=kept' page demo.$DOMAIN/add
+  check 'a hook can listen on a free port' says 'any-port=yes' cat /var/lib/demo/hook
+  check 'they don'\''t see the clone' says 'clone=0' cat /var/lib/demo/hook
+  check 'and nothing they started is left' not pgrep -f left-by-a-hook
+  check 'it can'\''t reach Caddy'\''s API on a port' not curl -s --max-time 5 http://localhost:2019/config/
+  check 'or on its socket' not setpriv --reuid=demo --regid=demo --clear-groups curl -s --unix-socket /run/caddy/admin.sock http://localhost/config/
+  check 'and Caddy has one' test -S /run/caddy/admin.sock
+  check 'it listens on this machine only' says '127.0.0.1:3001' ss -Hltn
+  check 'the rules for the ports are loaded' says 'tcp sport 3001' nft list table inet cbvps
+  systemctl stop demo.service
+  setpriv --reuid=nobody --regid=nogroup --clear-groups node -e 'require("http").createServer((q, r) => r.end("impostor")).listen(3001, "127.0.0.1")' &
+  within 10 says '127.0.0.1:3001' ss -Hltn
+  check 'another account on its port gets no visitors' not says impostor curl -s --max-time 3 http://127.0.0.1:3001/
+  nft delete table inet cbvps
+  check '(without the rules it would)' says impostor curl -s --max-time 3 http://127.0.0.1:3001/
+  systemctl restart cbvps-ports.service
+  kill $!
+  wait $! 2>/dev/null || true
+  check 'and it comes back' cbvps restart demo
+  check 'its job is scheduled' systemctl is-active --quiet demo.job-tick.timer
+  check 'its job runs' systemctl start demo.job-tick.service
+  check 'and did something' test -f /var/lib/demo/ticked
+  check 'it is on the landing page' says 'A &lt;small&gt; app' page $DOMAIN/
+  check 'a password can be asked for' bash -c "printf 'secret1\nsecret1\n' | cbvps settings demo --password me && cbvps deploy demo --current"
+  check 'and is' is_status 401 demo.$DOMAIN/
+  check 'its hash is not everyone'\''s to read' not setpriv --reuid=nobody --regid=nogroup --clear-groups cat /etc/caddy/sites/demo.caddy
+  check 'and taken off again' bash -c 'cbvps settings demo --no-password && cbvps deploy demo --current'
+  check 'and is off' is_status 200 demo.$DOMAIN/
+}
+
+a_bad_commit() {
+  step 'Commits, good and bad'
+  sed -i 's/version 1/version 2/' /root/work/demo/server.js
+  commit demo 'Second'
+  check 'a push is deployed' systemctl start cbvps-deploy.service
+  check 'and served' says 'version 2' page demo.$DOMAIN/
+  sed -i "s/version 2/version 3/; s/writeHead(200)/writeHead(500)/" /root/work/demo/server.js
+  commit demo 'Unhealthy'
+  systemctl start cbvps-deploy.service
+  check 'an unhealthy one is rolled back by itself' says 'version 2' page demo.$DOMAIN/
+  check 'and said so' says rolled-back tail -n 1 /var/lib/cbvps/status/demo/history
+  cbvps auto-update demo off
+  sed -i "s/version 3/version 4/; s/writeHead(500)/writeHead(200)/" /root/work/demo/server.js
+  commit demo 'Fourth'
+  systemctl start cbvps-deploy.service
+  check 'with auto update off it waits' says 'version 2' page demo.$DOMAIN/
+  # The admin page's button, pressed through the tunnel as the browser does it.
+  check 'the admin page asks for a deploy' is_303 action=deploy demo
+  check 'and the engine does it' within 40 says 'version 4' page demo.$DOMAIN/
+}
+is_303() {
+  [[ $(sudo -u owner curl -sS -o /dev/null -w '%{http_code}' --unix-socket /run/cbvps-admin/admin.sock \
+    -H 'Origin: http://localhost' --data "$1" "http://localhost/project/$2/action") == 303 ]]
+}
+
+a_static_project() {
+  step 'A static project'
+  cbvps add page $ORIGINS/page.git
+  check 'it is served' within 20 says 'a static page' page page.$DOMAIN/
+  check 'and nothing around it' is_status 404 page.$DOMAIN/deploy/app.conf
+}
+
+monitoring() {
+  step 'The monitor'
+  check 'it runs' systemctl start cbvps-monitor.service
+  check 'it sees the project up' says '"up":true' cat /var/lib/cbvps-monitor/demo.json
+  check 'and its certificate' says "\"host\":\"demo.$DOMAIN\",\"expires\":1" cat /var/lib/cbvps-monitor/demo.json
+  systemctl stop demo.service
+  systemctl start cbvps-monitor.service
+  systemctl start cbvps-monitor.service
+  check 'it can read its settings' not says "can't be read" journalctl -u cbvps-monitor --since -1min
+  check 'and down' says '"up":false' cat /var/lib/cbvps-monitor/demo.json
+  systemctl start demo.service
+}
+
+backing_up() {
+  step 'Backups'
+  check 'a password was made' grep -q '^RESTIC_PASSWORD=.' /etc/cbvps/backup.env
+  check 'a backup' systemctl start cbvps-backup.service
+  check 'says it went well' says ok cat /var/lib/cbvps/status/cbvps/backup
+  echo ruined >/var/lib/demo/count
+  cbvps restore demo
+  check 'the data is back' within 10 says 'data=kept' page demo.$DOMAIN/
+  cbvps restore >/tmp/list
+  check 'the backups are listed' grep -q demo /tmp/list
+  echo demo | cbvps remove demo
+  check 'a removed project is gone' not id demo
+  cbvps restore demo
+  check 'and comes back from its backup, settings and all' within 20 says 'greeting=hello data=kept' page demo.$DOMAIN/
+}
+
+the_timer() {
+  step 'The timers, by themselves'
+  sed -i 's/a static page/a newer page/' /root/work/page/public/index.html
+  commit page 'Newer'
+  git clone -q $ORIGINS/cbvps.git /root/work/cbvps
+  echo '# A new version' >>/root/work/cbvps/engine/remove-site
+  commit cbvps 'A new version'
+  check 'a push is live within a minute or so' within 90 says 'a newer page' page page.$DOMAIN/
+  check 'so is a new cbvps' within 90 grep -q 'A new version' /usr/local/bin/remove-site
+}
+
+again() {
+  step 'Setup, again'
+  cbvps setup >/tmp/again
+  cat /tmp/again
+  check 'it had nothing to change' not grep -E '^(Wrote|Made|Added|Copied|Installing (Node|Caddy|[a-z]))' /tmp/again
+  check 'the projects are still up' within 10 says 'version 4' page demo.$DOMAIN/
+  sed -i 's/^CHANNEL=edge/CHANNEL=edge\nADMIN_ACCESS=ssh/' /etc/cbvps/host.conf
+  cbvps setup >/dev/null
+  check 'ADMIN_ACCESS=ssh takes the page off the web' not systemctl is-active --quiet cbvps-admin-web.service
+  check 'and its site' not test -e /etc/caddy/sites/cbvps-admin.caddy
+  check 'the tunnel page is still there' systemctl is-active --quiet cbvps-admin.service
+}
+
+uninstalling() {
+  step 'Uninstalling'
+  echo uninstall | cbvps uninstall
+  check 'the timers are gone' not systemctl is-active --quiet cbvps-deploy.timer
+  check 'the projects still run' says 'version 4' page demo.$DOMAIN/
+}
+
+main "$@"; exit $?

@@ -1,0 +1,21 @@
+# Which account may answer on which project's port (docs/host.md H40): loads the rules the engine writes, at boot and
+# when they change. A table of its own, next to ufw's.
+[Unit]
+Description=Only a project answers on its own port
+Before=network-pre.target
+Wants=network-pre.target
+DefaultDependencies=no
+After=local-fs.target
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/cbvps/ports.nft
+# The file replaces the whole table in one step.
+ExecReload=/usr/sbin/nft -f /etc/cbvps/ports.nft
+ExecStop=/usr/sbin/nft delete table inet cbvps
+
+[Install]
+WantedBy=multi-user.target

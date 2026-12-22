@@ -1,0 +1,3 @@
+# Who may sign a release of cbvps (docs/host.md H31), one per line, as ssh-keygen's allowed signers:
+#   you@example.org namespaces="git" ssh-ed25519 AAAA...
+# A server on the stable channel installs only versions signed by one of these. docs/releasing.md says how to add a key.

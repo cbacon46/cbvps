@@ -1,0 +1,14 @@
+# The nightly backup (docs/host.md H36): each project's backup hook, then a copy off the server with restic. Started by
+# cbvps-backup.timer, which is on when BACKUP_TARGET in /etc/cbvps/host.conf is set.
+# Output: journalctl -u cbvps-backup
+[Unit]
+Description=Back up the projects off the server
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/cbvps/deploy.sh --backup
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=6h

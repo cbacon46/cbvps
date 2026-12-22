@@ -1,10 +1,12 @@
 // @ts-check
-// A throwaway server for the engine's behaviour tests (host.md H16–H19): a root folder standing in for /, git repos
-// standing in for GitHub, and stand-ins on PATH for systemctl, caddy, curl, setpriv, sudo, flock, getent and the
-// commands add-site uses to make accounts. Every absolute path the engine and add-site use sits under CBVPS_ROOT, so nothing outside the
-// folder is touched, even when the tests run as root on the VPS during the server repo's deploy.
+// A throwaway server for the engine's behaviour tests: a root folder standing in for /, git repos standing in for
+// GitHub, and stand-ins on PATH for systemctl, caddy, curl, setpriv, sudo, flock, getent, restic and the commands that
+// make and delete accounts and keys. Every absolute path the engine and add-site use sits under CBVPS_ROOT, so nothing
+// outside the folder is touched, even when the tests run as root.
 import { spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,17 +19,59 @@ export const FAKE_GITHUB = 'git@github.test:fake/';
 
 // Each stand-in writes one line to the log per call, so tests can see what the engine asked for.
 const STAND_INS = {
-  systemctl: `echo "systemctl $*" >>"$CBVPS_TEST_LOG"`,
+  // Caddy's reload fails like the real one when its API isn't where the new Caddyfile says; a restart moves it there.
+  systemctl: `echo "systemctl $*" >>"$CBVPS_TEST_LOG"
+api=\${CBVPS_ROOT:?}/run/caddy/admin.sock
+case $* in
+  'restart caddy'|'reload caddy'|'reload-or-restart caddy')
+    wanted=; has=
+    if grep -qs 'admin unix//run/caddy/admin.sock' "$CBVPS_ROOT/etc/caddy/Caddyfile"; then wanted=1; fi
+    if [ -e "$api" ]; then has=1; fi
+    if [ "$wanted" != "$has" ]; then
+      if [ "$1" != restart ]; then echo 'Caddy: connection refused' >&2; exit 1; fi
+      if [ -n "$wanted" ]; then mkdir -p "\${api%/*}" && : >"$api"; else rm -f "$api"; fi
+    fi ;;
+esac`,
   // Fails validation when any Caddy file under the config's folder holds "invalid-directive".
   caddy: `echo "caddy $*" >>"$CBVPS_TEST_LOG"
 if [ "$1" = validate ]; then
   while [ $# -gt 0 ]; do [ "$1" = --config ] && config=$2; shift; done
   if grep -rqs invalid-directive "$(dirname "$config")"; then echo "Error: unrecognized directive: invalid-directive" >&2; exit 1; fi
-fi`,
+fi
+if [ "$1" = hash-password ]; then echo '$2a$14$standin.hash'; fi`,
   // Answers 200 unless the test made the health check fail. The URL is the last argument.
   curl: `for last; do :; done
 echo "curl $last" >>"$CBVPS_TEST_LOG"
-if [ -e "$CBVPS_TEST_STATE/health-fails" ]; then printf 000; else printf 200; fi`,
+if [ -e "$CBVPS_TEST_STATE/health-fails" ]; then printf 000; exit; fi
+# health-fails-for holds a commit: only a release of it is unhealthy.
+if [ -e "$CBVPS_TEST_STATE/health-fails-for" ] && readlink "$CBVPS_ROOT"/srv/*/current | grep -q "$(cat "$CBVPS_TEST_STATE/health-fails-for")"; then printf 000; else printf 200; fi`,
+  // Takes every calendar time that doesn't say nonsense.
+  'systemd-analyze': `case "$*" in *nonsense*) exit 1 ;; esac`,
+  // The ports something listens on, one per line in the state folder's listening file.
+  ss: `[ -e "$CBVPS_TEST_STATE/listening" ] && sed 's/^/LISTEN 0 511 127.0.0.1:/; s/$/ 0.0.0.0:*/' "$CBVPS_TEST_STATE/listening" || true`,
+  // Keeps each tag's newest backup as a plain copy, in the folder RESTIC_REPOSITORY names.
+  restic: `echo "restic $* password=$RESTIC_PASSWORD" >>"$CBVPS_TEST_LOG"
+[ "$1" = --quiet ] && shift
+command=$1; shift
+[ -e "$CBVPS_TEST_STATE/restic-fails" ] && [ "$command" != init ] && exit 1
+case $command in
+  cat) test -e "$RESTIC_REPOSITORY/config" ;;
+  init) mkdir -p "$RESTIC_REPOSITORY" && touch "$RESTIC_REPOSITORY/config" ;;
+  backup)
+    while [ $# -gt 0 ]; do
+      case $1 in
+        --tag) tag=$2; shift 2; rm -rf "$RESTIC_REPOSITORY/$tag"; mkdir -p "$RESTIC_REPOSITORY/$tag" ;;
+        --exclude) shift 2 ;;
+        *) mkdir -p "$RESTIC_REPOSITORY/$tag$(dirname "$1")" && cp -a "$1" "$RESTIC_REPOSITORY/$tag$1"; shift ;;
+      esac
+    done ;;
+  restore)
+    while [ $# -gt 0 ]; do
+      case $1 in --tag) tag=$2; shift ;; --target) target=$2; shift ;; esac
+      shift
+    done
+    test -e "$RESTIC_REPOSITORY/$tag" && mkdir -p "$target" && cp -a "$RESTIC_REPOSITORY/$tag/." "$target/" ;;
+esac`,
   // Runs the command as the test's own user, logging whom it was meant to run as.
   setpriv: `user=root
 while [ $# -gt 0 ]; do
@@ -35,6 +79,18 @@ while [ $# -gt 0 ]; do
 done
 echo "setpriv $user $1" >>"$CBVPS_TEST_LOG"
 exec "$@"`,
+  // Runs a hook as its unit would, for as long as it says. What a hook leaves running, only the real one ends.
+  'systemd-run': `dir=/ limit=60
+echo "systemd-run $*" | head -n 1 >>"$CBVPS_TEST_LOG"
+while [ $# -gt 0 ]; do
+  case $1 in
+    -p) case $2 in WorkingDirectory=*) dir=\${2#*=} ;; RuntimeMaxSec=*) limit=\${2#*=} ;; esac; shift 2 ;;
+    --) shift; break ;;
+    *) shift ;;
+  esac
+done
+cd "$dir" && exec timeout --kill-after=10 "$limit" "$@"`,
+  pkill: `echo "pkill $*" >>"$CBVPS_TEST_LOG"; exit 1`,
   // The engine switches accounts with setpriv, so sudo is never expected; logged so a test can say so.
   sudo: `user=root
 while [ $# -gt 0 ]; do
@@ -51,7 +107,9 @@ if [ "$1" = passwd ] && [ -e "$CBVPS_TEST_STATE/account-$2" ]; then echo "$2:x:9
   useradd: `echo "useradd $*" >>"$CBVPS_TEST_LOG"`,
   userdel: `echo "userdel $*" >>"$CBVPS_TEST_LOG"`,
   // Makes a key pair where -f says, or with -l prints a fingerprint.
-  'ssh-keygen': `echo "ssh-keygen $*" >>"$CBVPS_TEST_LOG"
+  // Checking a signature (-Y) is the real one's job.
+  'ssh-keygen': `case " $* " in *" -Y "*) PATH=\${PATH#*:} exec ssh-keygen "$@" ;; esac
+echo "ssh-keygen $*" >>"$CBVPS_TEST_LOG"
 file= list=
 while [ $# -gt 0 ]; do
   [ "$1" = -f ] && file=$2
@@ -84,6 +142,8 @@ export class FakeServer {
       chmodSync(file, 0o755);
     }
     writeFileSync(join(this.root, 'etc', 'cbvps', 'sites'), '');
+    writeFileSync(join(this.root, 'etc', 'cbvps', 'setup-version'), '2\n');
+    this.hostConf();
     writeFileSync(this.logFile, '');
   }
 
@@ -112,6 +172,20 @@ export class FakeServer {
     writeFileSync(this.at(path), content);
   }
 
+  /**
+   * Writes /etc/cbvps/host.conf, with these settings changed or added.
+   * @param {Record<string, string>} [changes]
+   */
+  hostConf(changes = {}) {
+    const conf = { ADMIN_USER: 'me', DOMAIN: 'example.org', CERT_EMAIL: 'me@example.org', CHANNEL: 'edge', ...changes };
+    this.write('etc/cbvps/host.conf', Object.entries(conf).map(([key, value]) => `${key}=${value}\n`).join(''));
+  }
+
+  /** Makes health checks fail only while a release of this commit is the current one. @param {string} commit */
+  healthFailsFor(commit) {
+    writeFileSync(join(this.state, 'health-fails-for'), commit);
+  }
+
   /** Makes later health checks fail (or pass again). @param {boolean} fails */
   healthFails(fails) {
     const file = join(this.state, 'health-fails');
@@ -122,6 +196,11 @@ export class FakeServer {
   /** Makes the lock look taken by another deploy. */
   lockBusy() {
     writeFileSync(join(this.state, 'lock-busy'), '');
+  }
+
+  /** Uses this computer's own flock and sleep in place of the stand-ins, to test what really holds the lock. */
+  realLock() {
+    for (const name of ['flock', 'sleep']) rmSync(join(this.bin, name), { force: true });
   }
 
   /** Makes an account exist, as far as getent can tell. @param {string} name */
@@ -153,13 +232,13 @@ export class FakeServer {
   /**
    * A project's history (admin.md §3.2), oldest first, each line as its fields.
    * @param {string} name
-   * @returns {{ start: string, trigger: string, action: string, from: string, to: string, result: string, step: string, seconds: string }[]}
+   * @returns {{ start: string, trigger: string, action: string, from: string, to: string, result: string, step: string, seconds: string, note: string, log: string }[]}
    */
   history(name) {
     if (!this.exists(`var/lib/cbvps/status/${name}/history`)) return [];
     return this.read(`var/lib/cbvps/status/${name}/history`).split('\n').filter(Boolean).map((line) => {
-      const [start, trigger, action, from, to, result, step, seconds] = line.split('\t');
-      return { start, trigger, action, from, to, result, step, seconds };
+      const [start, trigger, action, from, to, result, step, seconds, note, log] = line.split('\t');
+      return { start, trigger, action, from, to, result, step, seconds, note, log };
     });
   }
 
@@ -178,6 +257,9 @@ export class FakeServer {
       ...env,
       PATH: `${this.bin}${delimiter}${process.env.PATH}`,
       CBVPS_ROOT: slashes(this.root),
+      // Not the git settings of whoever runs the tests.
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_CONFIG_NOSYSTEM: '1',
       CBVPS_TEST_LOG: slashes(this.logFile),
       CBVPS_TEST_STATE: slashes(this.state),
       GIT_AUTHOR_NAME: 'Test',
@@ -234,74 +316,60 @@ export class FakeServer {
   }
 
   /**
-   * Makes a project as add-site would leave it: a repo on the fake GitHub with a deploy/ folder (host.md §3), cloned to
-   * /srv/<name>, its env file and state folder, and its name in /etc/cbvps/sites.
-   * A static project (H24) has no port, no service and no hooks.
+   * Makes a project as add-site would leave it before its first deploy: a repo on the fake GitHub, its settings and
+   * data folder, and its name in /etc/cbvps/sites. Then deploys it, unless deploy is false. Returns its commit.
    * @param {string} name
-   * @param {{ port?: number, envPort?: number, files?: Record<string, string | null>, static?: boolean }} [options]
+   * @param {{ port?: number, env?: string, files?: Record<string, string | null>, static?: boolean, deploy?: boolean,
+   *   settings?: Record<string, string> }} [options]
    */
-  addProject(name, { port = 3101, envPort = port, files = {}, static: isStatic = false } = {}) {
-    this.addOrigin(name, { port, files, static: isStatic });
-    this.git(this.base, 'clone', '-q', join(this.base, 'origins', `${name}.git`), this.at(`srv/${name}`));
-    this.write(`etc/${name}/env`, isStatic ? '' : `PORT=${envPort}\nHOST=127.0.0.1\nGREETING=hello from the env file\n`);
-    mkdirSync(this.at(`var/lib/${name}/deploy`), { recursive: true });
+  addProject(name, { port = 3101, env = 'GREETING=hello from the env file\n', files = {}, static: isStatic = false, deploy = true, settings = {} } = {}) {
+    this.addOrigin(name, { files, static: isStatic });
+    this.write(`etc/${name}/env`, env);
+    mkdirSync(this.at(`var/lib/${name}`), { recursive: true });
+    const conf = { REPO: join(this.base, 'origins', `${name}.git`), BRANCH: 'master', PORT: String(port), ...settings };
+    this.write(`etc/cbvps/projects/${name}.conf`, Object.entries(conf).map(([key, value]) => `${key}=${value}\n`).join(''));
     this.write('etc/cbvps/sites', `${this.read('etc/cbvps/sites')}${name}\n`);
-    return this.head(name);
+    const commit = this.git(join(this.base, 'work', name), 'rev-parse', 'HEAD');
+    if (deploy) {
+      const run = this.deploy(name);
+      if (run.status !== 0) throw new Error(`The first deploy of ${name} failed:\n${run.output}`);
+    }
+    return commit;
   }
 
   /**
    * Makes only a project's repo on the fake GitHub, for add-site to clone from `${FAKE_GITHUB}<name>.git`.
    * @param {string} name
-   * @param {{ port?: number, files?: Record<string, string | null>, static?: boolean }} [options]
+   * @param {{ files?: Record<string, string | null>, static?: boolean }} [options]
    */
-  addOrigin(name, { port = 3101, files = {}, static: isStatic = false } = {}) {
+  addOrigin(name, { files = {}, static: isStatic = false } = {}) {
     const work = this.#newOrigin(name);
-    this.#writeFiles(work, { ...(isStatic ? staticFiles(name) : projectFiles(name, port)), ...files });
+    this.#writeFiles(work, { ...(isStatic ? staticFiles(name) : projectFiles(name)), ...files });
     this.git(work, 'add', '-A');
     this.git(work, 'commit', '-q', '-m', 'First commit');
     this.git(work, 'push', '-q', 'origin', 'master');
   }
 
-  /** Installs this repo's engine where add-site runs it for a project's first deploy. */
+  /** Installs this repo's engine and commands, where the commands look for them. */
   installEngine() {
-    this.write('usr/local/lib/cbvps/deploy.sh', readFileSync(ENGINE, 'utf8'));
+    const files = readFileSync(join(REPO, 'engine', 'files'), 'utf8').split('\n').filter((line) => /^(engine|host)\//.test(line));
+    for (const line of files) {
+      const [source, destination] = line.split(' ');
+      if (destination.startsWith('usr/')) this.write(destination, readFileSync(join(REPO, source), 'utf8'));
+    }
   }
 
   /**
-   * Makes the server repo at /srv/cbvps from this repo's engine and host files, with one test of its own, so its
-   * deploy doesn't run these tests again.
+   * Makes cbvps's own repo on the fake GitHub from this repo's files, and clones it to /srv/cbvps. Returns the commit.
    */
   addServerRepo() {
     const work = this.#newOrigin('cbvps');
-    for (const path of ['engine', 'host', '.gitattributes']) cpSync(join(REPO, path), join(work, path), { recursive: true });
-    this.#writeFiles(work, {
-      'package.json': '{ "type": "module" }\n',
-      'test/Ok.test.js': "import { test } from 'node:test';\ntest('ok', () => {});\n",
-    });
+    for (const path of ['engine', 'host', 'public', '.gitattributes']) cpSync(join(REPO, path), join(work, path), { recursive: true });
     this.git(work, 'add', '-A');
     this.git(work, 'commit', '-q', '-m', 'First commit');
     this.git(work, 'push', '-q', 'origin', 'master');
     this.git(this.base, 'clone', '-q', join(this.base, 'origins', 'cbvps.git'), this.at('srv/cbvps'));
-    return this.head('cbvps');
-  }
-
-  /**
-   * Gives the server repo the admin page's three units and their engine/files lines (admin.md A21), as stand-ins for
-   * any this repo doesn't have yet, in a new commit, so the timer deploys it. Returns the commit.
-   */
-  addAdminUnits() {
-    const work = join(this.base, 'work', 'cbvps');
-    let manifest = readFileSync(join(work, 'engine', 'files'), 'utf8');
-    /** @type {Record<string, string>} */
-    const files = {};
-    for (const unit of ['cbvps-admin.service', 'cbvps-admin-run.path', 'cbvps-admin-run.service']) {
-      if (!existsSync(join(work, 'engine', unit))) files[`engine/${unit}`] = `[Unit]\nDescription=Stand-in for ${unit}\n`;
-      if (!manifest.includes(`engine/${unit} `)) manifest += `engine/${unit} etc/systemd/system/${unit} 644\n`;
-    }
-    files['engine/files'] = manifest;
-    // Once this repo has the real units, addServerRepo copied them already; the commit still moves master.
-    files['docs/admin.md'] = '# The admin page\n';
-    return this.commit('cbvps', files, 'Add the admin page\'s units');
+    return this.serverHead();
   }
 
   /**
@@ -317,9 +385,49 @@ export class FakeServer {
     return this.git(work, 'rev-parse', 'HEAD');
   }
 
-  /** The commit checked out on the server. @param {string} name */
+  /** The commit a project runs, from its `current` link, or '' when nothing is deployed. @param {string} name */
   head(name) {
-    return this.git(this.at(`srv/${name}`), 'rev-parse', 'HEAD');
+    return this.current(name).split('-')[0];
+  }
+
+  /** The release folder `current` leads to, or ''. @param {string} name */
+  current(name) {
+    try {
+      return readlinkSync(this.at(`srv/${name}/current`)).replace('releases/', '');
+    } catch {
+      return '';
+    }
+  }
+
+  /** The release folders there are, oldest first. @param {string} name */
+  releases(name) {
+    return readdirSync(this.at(`srv/${name}/releases`)).sort((a, b) => Number(a.split('-')[1]) - Number(b.split('-')[1]));
+  }
+
+  /** Makes a signing key for this test. @param {string} name @returns {string} its public half */
+  signingKey(name) {
+    const file = join(this.base, name);
+    const made = spawnSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', '', '-f', file], { encoding: 'utf8' });
+    if (made.status !== 0) throw new Error(made.stderr);
+    return readFileSync(`${file}.pub`, 'utf8').trim();
+  }
+
+  /**
+   * Tags the newest commit of cbvps's repo and pushes the tag. Without a key it is an ordinary tag.
+   * @param {string} version @param {string} [key] a name given to signingKey
+   */
+  tagVersion(version, key) {
+    const work = join(this.base, 'work', 'cbvps');
+    const how = key ? ['-c', 'gpg.format=ssh', '-c', `user.signingKey=${join(this.base, key)}`, 'tag', '-s'] : ['tag', '-a'];
+    // This computer's own ssh-keygen signs, not the stand-in.
+    const result = spawnSync('git', [...how, version, '-m', version], { cwd: work, env: { ...this.env, PATH: process.env.PATH }, encoding: 'utf8' });
+    if (result.status !== 0) throw new Error(result.stderr);
+    this.git(work, 'push', '-q', 'origin', `refs/tags/${version}`);
+  }
+
+  /** The commit of cbvps that is installed. */
+  serverHead() {
+    return this.git(this.at('srv/cbvps'), 'rev-parse', 'HEAD');
   }
 
   /** @param {string} name */
@@ -347,34 +455,31 @@ export class FakeServer {
 }
 
 /**
- * A small project meeting the contract. Its hooks log what they see; its tests fail while a file named tests-fail
- * exists. @param {string} name @param {number} port
+ * A small project (docs/projects.md). Its hooks log what they see; its tests fail while a file named tests-fail exists.
+ * @param {string} name
  * @returns {Record<string, string>}
  */
-function projectFiles(name, port) {
-  const logHook = (hook) =>
-    `echo "hook ${hook} in $(basename "$PWD") from=\${DEPLOY_FROM:0:7} to=\${DEPLOY_TO:0:7} keep=$KEEP_BACKUPS port=$PORT" >>"$CBVPS_TEST_LOG"\n`;
+function projectFiles(name) {
+  const logHook = (/** @type {string} */ hook) =>
+    `echo "hook ${hook} in $(basename "$PWD" | cut -c1-7) from=\${DEPLOY_FROM:0:7} to=\${DEPLOY_TO:0:7} keep=$KEEP_BACKUPS port=$PORT" >>"$CBVPS_TEST_LOG"\n`;
   return {
     'package.json': '{ "engines": { "node": ">=18" } }\n',
-    'deploy/site.conf': `NAME=${name}\nBRANCH=master\nPORT=${port}\nHEALTH_PATH=/healthz\nKEEP_BACKUPS=3\n`,
+    'deploy/app.conf': `NAME=${name}\nTITLE=The ${name}\nSTART=node server.js\nKEEP_BACKUPS=3\n`,
     'deploy/hooks/backup': logHook('backup'),
     'deploy/hooks/install': logHook('install'),
     'deploy/hooks/test': `${logHook('test')}test ! -e tests-fail\n`,
-    'deploy/hooks/migrate': logHook('migrate'),
-    [`deploy/files/etc/systemd/system/${name}.service`]: `[Service]\nExecStart=/usr/bin/node server.js\n\n[Install]\nWantedBy=multi-user.target\n`,
-    [`deploy/files/etc/caddy/sites/${name}.caddy`]: `${name}.example.com {\n\timport common\n\treverse_proxy 127.0.0.1:${port}\n}\n`,
+    'server.js': '// The app\n',
   };
 }
 
 /**
- * A static project (H24): no PORT or HEALTH_PATH, no service and no hooks; its Caddy site file serves public/.
+ * A static project (H24): no START and no hooks. Caddy serves public/.
  * @param {string} name
  * @returns {Record<string, string>}
  */
 function staticFiles(name) {
   return {
-    'deploy/site.conf': `NAME=${name}\nBRANCH=master\n`,
-    [`deploy/files/etc/caddy/sites/${name}.caddy`]: `${name}.example.com {\n\timport common\n\troot * /srv/${name}/public\n\tfile_server\n}\n`,
-    'public/Index.html': '<!DOCTYPE html>\n<title>Static</title>\n',
+    'deploy/app.conf': `NAME=${name}\nTITLE=The ${name}\n`,
+    'public/index.html': '<!DOCTYPE html>\n<title>Static</title>\n',
   };
 }
