@@ -44,7 +44,7 @@ test('add-site needs a name, a port and a git SSH address, and takes a branch', 
 });
 
 test('add-site refuses a name that isn\'t lowercase letters, digits and dashes, or is the server repo\'s', { skip: LINUX_ONLY }, () => {
-  for (const name of ['Gamma', '3gamma', 'gamma_two', 'gamma.two', '-gamma', 'cbvps']) {
+  for (const name of ['Gamma', '3gamma', 'gamma_two', 'gamma.two', '-gamma', 'cbvps', 'cbvps-deploy']) {
     assertRefused(addSite(name, '3103', URL), new RegExp(`"${name.replace('.', '\\.')}" can't be a project name`));
   }
 });
@@ -81,6 +81,11 @@ test('add-site refuses a name or a port another project uses', { skip: LINUX_ONL
 test('add-site refuses a name whose folders already exist', { skip: LINUX_ONLY }, () => {
   server.write('var/lib/gamma/app.db', '');
   assertRefused(addSite('gamma', '3103', URL), /\/var\/lib\/gamma already exists/);
+});
+
+test('add-site refuses a name whose service is already on the server', { skip: LINUX_ONLY }, () => {
+  server.write('etc/systemd/system/gamma.service', '[Service]\n');
+  assertRefused(addSite('gamma', '3103', URL), /\/etc\/systemd\/system\/gamma\.service already exists/);
 });
 
 test('add-site makes the project, clones it, lists it and deploys it', { skip: LINUX_ONLY }, () => {

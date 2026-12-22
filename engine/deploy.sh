@@ -34,6 +34,9 @@ NAME_PATTERN='^[a-z][a-z0-9-]*$'
 HEALTH_TRIES=20
 # How long a fetch from GitHub may take, in seconds: one that hangs would hold up every project after it (H16).
 FETCH_TIMEOUT=120
+# How long one hook may take, in seconds, before it is stopped and the deploy fails (H14). A test can shorten it.
+HOOK_TIMEOUT=600
+if [[ -n $ROOT && -n ${CBVPS_TEST_HOOK_TIMEOUT:-} ]]; then HOOK_TIMEOUT=$CBVPS_TEST_HOOK_TIMEOUT; fi
 # The admin page's account (admin.md A4): the only owner a request file may have. A test can name its own user.
 ADMIN_ACCOUNT=cbvps-admin
 if [[ -n $ROOT && -n ${CBVPS_TEST_ADMIN_ACCOUNT:-} ]]; then ADMIN_ACCOUNT=$CBVPS_TEST_ADMIN_ACCOUNT; fi
@@ -56,6 +59,10 @@ SERVER_COPY= SERVER_PUT_BACK= SERVER_FAILED=
 # Files being installed (begin_install): where the ones they replace are kept, and which changed. On a failure, the
 # exit trap puts them all back.
 SAVED= CHANGED=()
+# The project's files as the commit being deployed holds them, copied out for installing (install_project_files).
+PROJECT_FILES=
+# The hook that is running, for the exit trap to stop when the engine itself is stopped.
+HOOK_PID=
 # Who started this run, for the history: timer, hand or admin (set_trigger).
 TRIGGER=hand
 # The deploy, rollback or restart under way (begin_action), for the exit trap's history line: the action, its commits,
@@ -71,6 +78,12 @@ main() {
     echo "Run as root: deploy [name [commit | --current | --restart | --park | --remove]]" >&2
     exit 1
   fi
+  # Stopped by systemd (a timeout, a shutdown) or by Ctrl+C: leave with a failing status, so the exit traps put things
+  # back and record a failure. Without these, bash runs the exit trap with the status of the last command that ended,
+  # which is a success. Every process of a run has them, so the outer ones wait for the one that is putting things back.
+  trap 'exit 143' TERM
+  trap 'exit 130' INT
+  trap 'exit 129' HUP
   set_trigger "${1:-}"
   case ${1:-} in
     '') list_status ;;
@@ -127,7 +140,8 @@ take_lock() {
     echo "Waiting for the deploy that is running to finish."
     flock 9
   fi
-  # Children inherit the lock through file descriptor 9.
+  # The engine's own processes inherit the lock through file descriptor 9. Git and the hooks don't (as_account): one
+  # that left something running in the background would hold the lock, and stop every deploy, until that ended.
   export CBVPS_LOCK_HELD=1
   # Every running marker is written under the lock, so one still there now was left by a run that was killed.
   rm -f "$STATUS_ROOT"/*/running
@@ -187,7 +201,7 @@ refuse() {
 # Runs a command as the project's account, with the account's HOME, USER and PATH and nothing else of root's
 # environment (as sudo -H would). setpriv, not sudo: it goes through neither sudo's log nor a PAM session, so the
 # timer's checks every minute leave nothing in the journal.
-as_account() { setpriv --reuid="$NAME" --regid="$NAME" --init-groups --reset-env -- "$@"; }
+as_account() { setpriv --reuid="$NAME" --regid="$NAME" --init-groups --reset-env -- "$@" 9>&-; }
 git_p() { as_account git -C "$DIR" "$@"; }
 # Fetches the project's repo, giving up after FETCH_TIMEOUT.
 fetch_p() { as_account timeout "$FETCH_TIMEOUT" git -C "$DIR" fetch --quiet origin; }
@@ -319,7 +333,7 @@ deploy_project() {
   # 8–9. The files
   STEP=files
   say "6. Install files"
-  install_project_files
+  install_project_files "$target"
   PUT_BACK=
 
   # 10–11. Restart and check. A static project has no service: Caddy serves the files that were just checked out.
@@ -475,9 +489,12 @@ remove_project() {
 on_exit() {
   local status=$?
   trap - EXIT
+  keep_going
+  stop_hook
   # Every step here runs, even when one fails.
   set +e
   if [[ $status -ne 0 ]]; then restore_files; fi
+  if [[ -n $PROJECT_FILES ]]; then rm -rf "$PROJECT_FILES"; fi
   if [[ $status -ne 0 && -n $PUT_BACK ]]; then
     git_p checkout --quiet --detach "$PUT_BACK" || true
     if ! run_hook install "$DEPLOYING" "$PUT_BACK"; then
@@ -495,6 +512,17 @@ on_exit() {
   fi
   end_action "$status"
   exit "$status"
+}
+
+# For the exit traps: another signal doesn't stop them halfway. `:` and not '', which every child would inherit.
+keep_going() { trap : TERM INT HUP; }
+
+# Stops the hook that was running when the engine was stopped, so nothing changes the code while it is put back.
+stop_hook() {
+  if [[ -z $HOOK_PID ]]; then return 0; fi
+  kill -TERM "$HOOK_PID" 2>/dev/null || true
+  wait "$HOOK_PID" 2>/dev/null || true
+  HOOK_PID=
 }
 
 # The project's BRANCH from deploy/site.conf at a commit, or master when it has none.
@@ -579,13 +607,30 @@ project_files() {
 # Where a project may install files, named for it (host.md §3). The engine installs as root, so nothing else.
 allowed_file() {
   local rel=$1 name=$NAME
+  if anothers_file "$rel"; then return 1; fi
   [[ $rel =~ ^etc/systemd/system/$name(-[a-z0-9-]+)?\.(service|timer)$ ]] ||
     [[ $rel =~ ^etc/cron\.d/$name(-[a-z0-9-]+)?$ ]] ||
     [[ $rel =~ ^etc/caddy/sites/$name(-[a-z0-9-]+)?\.caddy$ ]]
 }
 
+# Whether a file is named for a longer-named project: with projects shop and shop-api, shop-api.service is shop-api's,
+# though shop may install shop-<anything else>.service.
+anothers_file() {
+  local stem=${1##*/} other
+  stem=${stem%.*}
+  for other in $(site_names 2>/dev/null); do
+    if [[ $other == "$NAME"-* && ($stem == "$other" || $stem == "$other"-*) ]]; then return 0; fi
+  done
+  return 1
+}
+
 check_files() {
-  local rel
+  local rel tree
+  # A link would have the engine, as root, read whatever it points to. Ordinary files have modes 100644 and 100755.
+  tree=$(git_p ls-tree -r "$1" -- deploy/files/)
+  if [[ -n $tree ]] && grep -qv '^100' <<<"$tree"; then
+    refuse "deploy/files/ holds a link or a submodule; only ordinary files can be installed (host.md §3). Nothing changed."
+  fi
   for rel in $(project_files "$1"); do
     if ! allowed_file "$rel"; then
       refuse "deploy/files/$rel isn't a file a project may install (host.md §3). Nothing changed."
@@ -641,30 +686,55 @@ with_env() {
   exec "$@"
 }
 
-# Runs a command as the project's account in its folder, with its env file and the deploy's values set.
+# Runs a hook's command as the project's account in its folder, with its env file and the deploy's values set, for
+# HOOK_TIMEOUT at most. It runs in the background and is waited for, since bash acts on a signal while it waits but not
+# while a command runs in front. The lock is closed to it (take_lock).
 #   $1 DEPLOY_FROM, $2 DEPLOY_TO, then the command
 in_project() {
-  local from=$1 to=$2
+  local from=$1 to=$2 status=0
   shift 2
   (
     cd "$DIR"
-    as_account env DEPLOY_FROM="$from" DEPLOY_TO="$to" KEEP_BACKUPS="$KEEP_BACKUPS" \
-      bash -c "$(declare -f with_env); with_env \"\$@\"" with-env "$ENV_FILE" "$@"
-  )
+    exec setpriv --reuid="$NAME" --regid="$NAME" --init-groups --reset-env -- \
+      env DEPLOY_FROM="$from" DEPLOY_TO="$to" KEEP_BACKUPS="$KEEP_BACKUPS" \
+      timeout --kill-after=30 "$HOOK_TIMEOUT" \
+      bash -c "$(declare -f with_env); with_env \"\$@\"" with-env "$ENV_FILE" "$@" 9>&-
+  ) &
+  HOOK_PID=$!
+  wait "$HOOK_PID" || status=$?
+  # While things are put back (keep_going), a signal ends the wait but not the hook: wait for it again.
+  while kill -0 "$HOOK_PID" 2>/dev/null; do
+    status=0
+    wait "$HOOK_PID" || status=$?
+  done
+  HOOK_PID=
+  if [[ $status -eq 124 || $status -eq 137 ]]; then
+    echo "$NAME: The hook was stopped: it took longer than $HOOK_TIMEOUT seconds." >&2
+  fi
+  return "$status"
 }
 
-# 8–9. Installs the files in deploy/files/ that changed, checks Caddy's config when a Caddy file changed (putting every
-# file back if it fails), reloads, then removes the files a previous deploy installed that are gone now (H17).
+# 8–9. Installs the files in deploy/files/ that changed. They come from the commit, not from the folder, and each path is
+# checked again: the hooks have run in that folder since check_files, and could have changed it. Checks Caddy's config
+# when a Caddy file changed (putting every file back if it fails), reloads, then removes the files a previous deploy
+# installed that are gone now (H17).
+#   $1 the commit
 install_project_files() {
   local -a files old=()
-  mapfile -t files < <(project_files HEAD)
+  mapfile -t files < <(project_files "$1")
   if [[ -f $STATE/installed ]]; then mapfile -t old <"$STATE/installed"; fi
 
   local rel
+  PROJECT_FILES=$(mktemp -d)
   begin_install
   for rel in "${files[@]}"; do
-    install_one "$DIR/deploy/files/$rel" "$rel" 644
+    if ! allowed_file "$rel"; then refuse "deploy/files/$rel isn't a file a project may install (host.md §3)."; fi
+    mkdir -p "$PROJECT_FILES/$(dirname "$rel")"
+    git_p show "$1:deploy/files/$rel" >"$PROJECT_FILES/$rel"
+    install_one "$PROJECT_FILES/$rel" "$rel" 644
   done
+  rm -rf "$PROJECT_FILES"
+  PROJECT_FILES=
   finish_install
   local unit
   for rel in "${files[@]}"; do
@@ -791,7 +861,7 @@ server_step() {
     trap server_on_exit EXIT
   fi
   # --check fetches too, to compare with GitHub's master, and changes nothing on the server.
-  timeout "$FETCH_TIMEOUT" git -C "$SERVER_DIR" fetch --quiet origin
+  timeout "$FETCH_TIMEOUT" git -C "$SERVER_DIR" fetch --quiet origin 9>&-
   local latest previous
   latest=$(git -C "$SERVER_DIR" rev-parse "origin/$SERVER_BRANCH")
   previous=$(git -C "$SERVER_DIR" rev-parse HEAD)
@@ -841,6 +911,7 @@ server_step() {
 server_on_exit() {
   local status=$?
   trap - EXIT
+  keep_going
   set +e
   if [[ -n $SERVER_COPY ]]; then rm -rf "$SERVER_COPY"; fi
   if [[ $status -ne 0 ]]; then

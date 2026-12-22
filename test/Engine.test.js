@@ -3,7 +3,8 @@
 // Linux only: they are skipped on Windows, and run on the VPS during the server repo's own deploy, before installing.
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, statSync, symlinkSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ENGINE, FakeServer } from './support/FakeServer.js';
 
@@ -951,4 +952,133 @@ test('removing a project asks for its name, keeps a final copy, and takes everyt
   const gone = server.deploy('alpha', '--remove');
   assert.match(gone.stderr, /alpha isn't a project/);
   assert.match(server.deploy('cbvps', '--remove').stderr, /The server repo deploys master only/);
+});
+
+// ---- Runs that are stopped, and projects that reach too far ----------------------------------------------------------
+
+/**
+ * Starts the engine in its own process group, stops it during its test hook, and waits for it to end.
+ * @param {string[]} args
+ * @param {(child: import('node:child_process').ChildProcess) => void | Promise<void>} stop
+ */
+async function stopDuringTests(args, stop) {
+  const child = spawn('bash', [ENGINE, ...args], { env: server.env, detached: true, stdio: 'ignore' });
+  const ended = new Promise((done) => child.on('close', done));
+  // The project's test hook says it has started, then sleeps.
+  for (let tries = 0; tries < 200 && !server.exists('srv/alpha/started'); tries++) {
+    await new Promise((done) => setTimeout(done, 50));
+  }
+  assert.ok(server.exists('srv/alpha/started'), 'the test hook started');
+  const stopped = Date.now();
+  await stop(child);
+  await ended;
+  assert.ok(Date.now() - stopped < 10_000, 'it doesn\'t wait for the hook to end by itself');
+}
+
+test('a deploy that is stopped partway is a failure, and puts the old commit back', { skip: LINUX_ONLY }, async (t) => {
+  /** @type {[string, string[], (child: import('node:child_process').ChildProcess) => void][]} */
+  const ways = [
+    ['systemd signals every process of the timer\'s run', ['--auto'], (child) => process.kill(-Number(child.pid), 'SIGTERM')],
+    ['only the engine is signalled', ['alpha'], (child) => child.kill('SIGTERM')],
+    ['Ctrl+C', ['alpha'], (child) => process.kill(-Number(child.pid), 'SIGINT')],
+  ];
+  for (const [how, args, stop] of ways) {
+    await t.test(how, async () => {
+      server.remove();
+      server = new FakeServer();
+      server.realLock();
+      const first = server.addProject('alpha');
+      const latest = server.commit('alpha', { 'deploy/hooks/test': 'touch started\nsleep 20\n' });
+      await stopDuringTests(args, stop);
+      assert.equal(server.head('alpha'), first);
+      assert.deepEqual(server.history('alpha').map(({ result, step }) => [result, step]), [['failed', 'test']]);
+      assert.equal(server.read('var/lib/alpha/deploy/failed').trim(), latest);
+      assert.ok(!server.exists('var/lib/cbvps/status/alpha/running'));
+    });
+  }
+});
+
+test('a second Ctrl+C doesn\'t cut short putting the old commit back', { skip: LINUX_ONLY }, async () => {
+  server.realLock();
+  // The old commit's install hook, which putting it back runs again, takes a second.
+  const first = server.addProject('alpha', { files: { 'deploy/hooks/install': 'touch installing\nsleep 1\ntouch installed\n' } });
+  server.commit('alpha', { 'deploy/hooks/install': 'true\n', 'deploy/hooks/test': 'touch started\nsleep 20\n' });
+  await stopDuringTests(['alpha'], async (child) => {
+    process.kill(-Number(child.pid), 'SIGINT');
+    while (!server.exists('srv/alpha/installing')) await new Promise((done) => setTimeout(done, 20));
+    process.kill(-Number(child.pid), 'SIGINT');
+  });
+  assert.equal(server.head('alpha'), first);
+  assert.ok(server.exists('srv/alpha/installed'), 'the engine waited for the hook to finish');
+});
+
+test('a hook that takes too long is stopped, and the deploy fails', { skip: LINUX_ONLY }, () => {
+  server.realLock();
+  const first = server.addProject('alpha');
+  server.commit('alpha', { 'deploy/hooks/test': 'sleep 20\n' });
+  const run = server.deployWith({ CBVPS_TEST_HOOK_TIMEOUT: '1' }, '--auto');
+  assert.match(run.stderr, /The hook was stopped: it took longer than 1 seconds/);
+  assert.equal(server.head('alpha'), first);
+  assert.deepEqual(server.history('alpha').map(({ result, step }) => [result, step]), [['failed', 'test']]);
+});
+
+test('something a hook leaves running doesn\'t hold the deploy lock', { skip: LINUX_ONLY }, () => {
+  server.realLock();
+  server.addProject('alpha');
+  server.commit('alpha', { 'deploy/hooks/install': 'sleep 15 >/dev/null 2>&1 </dev/null &\n' });
+  assert.equal(server.deploy('alpha').status, 0);
+  const next = server.commit('alpha', { 'deploy/hooks/install': 'true\n' });
+  server.deploy('--auto');
+  assert.equal(server.head('alpha'), next, 'the timer got the lock and deployed');
+});
+
+test('files are installed as the commit has them, whatever a hook did to the folder', { skip: LINUX_ONLY }, () => {
+  server.addProject('alpha');
+  const latest = server.commit('alpha', {
+    'deploy/hooks/install': [
+      'mkdir -p deploy/files/etc/sudoers.d',
+      'echo "alpha ALL=(ALL) NOPASSWD: ALL" >deploy/files/etc/sudoers.d/alpha',
+      'echo "# changed by a hook" >>deploy/files/etc/systemd/system/alpha.service',
+      'git add -A && git commit -qm "Changed by a hook"',
+      '',
+    ].join('\n'),
+  });
+  const run = server.deploy('--auto');
+  assert.notEqual(server.head('alpha'), latest, 'the hook did move the checkout');
+  assert.ok(!server.exists('etc/sudoers.d/alpha'), run.output);
+  assert.ok(server.exists('etc/systemd/system/alpha.service'));
+  assert.doesNotMatch(server.read('etc/systemd/system/alpha.service'), /changed by a hook/);
+});
+
+test('a link in deploy/files/ is refused, since the engine would read what it points to as root', { skip: NO_SYMLINKS }, () => {
+  const first = server.addProject('alpha');
+  const secret = join(server.base, 'secret');
+  writeFileSync(secret, 'only for root\n');
+  const folder = join(server.base, 'work', 'alpha', 'deploy', 'files', 'etc', 'cron.d');
+  mkdirSync(folder, { recursive: true });
+  symlinkSync(secret, join(folder, 'alpha'));
+  server.commit('alpha', { 'README.md': 'v2\n' });
+  const run = server.deploy('--auto');
+  assert.match(run.stderr, /deploy\/files\/ holds a link/);
+  assert.equal(server.head('alpha'), first);
+  assert.ok(!server.exists('etc/cron.d/alpha'));
+});
+
+test('a project can\'t install a file that is a longer-named project\'s', { skip: LINUX_ONLY }, () => {
+  server.addProject('shop', { port: 3101 });
+  server.addProject('shop-api', { port: 3102 });
+  assert.equal(server.deploy('shop-api').status, 0);
+  const theirs = server.read('etc/systemd/system/shop-api.service');
+
+  server.commit('shop', { 'deploy/files/etc/systemd/system/shop-api.service': '[Service]\nExecStart=/bin/false\n' });
+  assert.match(server.deploy('--auto').stderr, /shop-api\.service isn't a file a project may install/);
+  assert.equal(server.read('etc/systemd/system/shop-api.service'), theirs);
+
+  // Its own second unit is still its own.
+  server.commit('shop', {
+    'deploy/files/etc/systemd/system/shop-api.service': null,
+    'deploy/files/etc/systemd/system/shop-backup.service': '[Service]\nExecStart=/bin/true\n',
+  });
+  const run = server.deploy('--auto');
+  assert.ok(server.exists('etc/systemd/system/shop-backup.service'), run.output);
 });
