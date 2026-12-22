@@ -35,5 +35,8 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
+      # All of the history: the test pushes from a copy of this repo, which git refuses when commits are missing.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - run: test/install/run
