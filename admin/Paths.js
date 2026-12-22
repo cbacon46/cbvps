@@ -7,6 +7,8 @@ import { join } from 'node:path';
 export const NAME_PATTERN = /^[a-z][a-z0-9-]*$/;
 /** cbvps itself: the server's own page (admin.md A13). */
 export const SERVER_NAME = 'cbvps';
+/** In place of a project: no default site (formats.md §3). No project's name can start with a dash. */
+export const NO_SITE = '--none';
 
 /**
  * @param {string} root '' on the server; a throwaway folder in the tests and the preview

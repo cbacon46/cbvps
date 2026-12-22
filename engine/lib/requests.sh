@@ -38,7 +38,7 @@ handle_request() {
 
 # Checks a request file and reads its one line. On success sets REQUEST to the engine's arguments; on failure sets WHY.
 # Only the name, matched against the projects, a commit matched as 40 hex digits, and settings matched as NAME=value
-# ever reach a command line; which settings and values, change_settings checks.
+# ever reach a command line; which settings and values, change_settings checks, and which project, set_default_site.
 #   $1 the entry, $2 its name
 read_request() {
   local entry=$1 name=$2 size content line
@@ -74,18 +74,22 @@ read_request() {
   line=${content%.}
   line=${line%$'\n'}
   local rollback='^rollback ([0-9a-f]{40})$' settings="^set( $SETTING_PATTERN=$CHOICE_PATTERN)+\$"
+  local default_site='^default-site ([a-z][a-z0-9-]*)$'
   local -a changes=()
   case $line in
     deploy) REQUEST=("$name") ;;
     'auto-update on') REQUEST=("$name" --auto-update on) ;;
     'auto-update off') REQUEST=("$name" --auto-update off) ;;
     backup) if [[ $name == "$SERVER_NAME" ]]; then REQUEST=(--backup); fi ;;
+    'default-site --none') if [[ $name == "$SERVER_NAME" ]]; then REQUEST=(--default-site --none); fi ;;
     updates) if [[ $name == "$SERVER_NAME" ]]; then REQUEST=(--updates); fi ;;
     redeploy) if [[ $name != "$SERVER_NAME" ]]; then REQUEST=("$name" --current); fi ;;
     restart) if [[ $name != "$SERVER_NAME" ]]; then REQUEST=("$name" --restart); fi ;;
     park) if [[ $name != "$SERVER_NAME" ]]; then REQUEST=("$name" --park); fi ;;
     *)
-      if [[ $name != "$SERVER_NAME" && $line =~ $rollback ]]; then
+      if [[ $name == "$SERVER_NAME" && $line =~ $default_site ]]; then
+        REQUEST=(--default-site "${BASH_REMATCH[1]}")
+      elif [[ $name != "$SERVER_NAME" && $line =~ $rollback ]]; then
         REQUEST=("$name" "${BASH_REMATCH[1]}")
       elif [[ $name != "$SERVER_NAME" && $line =~ $settings ]]; then
         read -r -a changes <<<"${line#set }"

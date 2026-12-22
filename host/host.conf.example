@@ -19,7 +19,8 @@ CHANNEL=stable
 # web: the admin page is at https://admin.<DOMAIN>, signed in to with a passkey, and through SSH.
 # ssh: through SSH only (npm run admin).
 ADMIN_ACCESS=web
-# A page at https://<DOMAIN> with a card for each project: yes or no. Left out: yes on staging, no on production.
+# What https://<DOMAIN> shows while no default site is chosen on the admin page. yes: a plain page that says there is
+# nothing here; no: nothing. Left out: yes on staging, no on production.
 # LANDING_PAGE=yes
 
 # An address alerts are posted to when a site goes down, a deploy or backup fails, a certificate nears its end or the

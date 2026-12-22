@@ -6,7 +6,7 @@
  * @typedef {import('node:http').ServerResponse} Response
  */
 
-/** The landing page's headers (C6), stricter where the admin can be, and no caching, on every response. */
+/** The plain page's headers (C6), stricter where the admin can be, and no caching, on every response. */
 export const HEADERS = {
   'Content-Security-Policy': "default-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
   'X-Content-Type-Options': 'nosniff',

@@ -55,6 +55,8 @@ const REPO_PATTERN = /^https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z
  * @property {boolean} backups set up
  * @property {boolean} alerts set up
  * @property {boolean} setupNeeded
+ * @property {string | null} defaultSite the project chosen for the bare domain (host.md H42), up or not
+ * @property {string | null} domainSite the project the bare domain shows now
  *
  * @typedef {{ hash: string, date: string, subject: string }} Commit
  *
@@ -187,6 +189,8 @@ export function parseSnapshot(text) {
     backups: values.get('BACKUPS') === '1',
     alerts: values.get('ALERTS') === '1',
     setupNeeded: values.get('SETUP_NEEDED') === '1',
+    defaultSite: NAME_PATTERN.test(values.get('DEFAULT_SITE') ?? '') ? plain('DEFAULT_SITE') : null,
+    domainSite: NAME_PATTERN.test(values.get('DOMAIN_SITE') ?? '') ? plain('DOMAIN_SITE') : null,
   };
 }
 
@@ -404,6 +408,22 @@ export function rollbackChoices(project) {
   for (const commit of project.commits) add(commit.hash, null, false);
   return [...choices.values()];
 }
+
+/**
+ * The projects that can be the default site (host.md H42): those that are up.
+ * @param {import('./Paths.js').Paths} paths
+ */
+export async function readSitesUp(paths) {
+  const names = await readSites(paths);
+  const snapshots = await Promise.all(names.map((name) => readSnapshot(paths, name)));
+  return names.filter((_, index) => snapshots[index]?.commit && !snapshots[index]?.parked);
+}
+
+/**
+ * Whether a project has the bare domain among its own host names, so nothing else can be chosen for it (host.md H42).
+ * @param {Snapshot | null} snapshot cbvps's own
+ */
+export const isDomainTaken = (snapshot) => Boolean(snapshot?.domainSite) && !snapshot?.site;
 
 /**
  * Only the snapshot, for what every page says about the server.

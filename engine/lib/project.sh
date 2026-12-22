@@ -405,6 +405,8 @@ install_rendered() {
   mapfile -t old <"$SAVED/installed"
   # For settle_pending, which can't render them again.
   printf '%s\n' "${INSTALLED[@]}" >"$SAVED/installing"
+  # A project that has the bare domain among its own host names takes it over (H42): two sites can't share one.
+  if [[ " $HOSTS " == *" $DOMAIN "* || " $HOSTS " == *" www.$DOMAIN "* ]]; then remove_one etc/caddy/sites/cbvps.caddy; fi
   for rel in "${INSTALLED[@]}"; do
     # A site with a password holds its hash, which is Caddy's to read and no other project's.
     if [[ $rel == etc/caddy/* && -n $PRIVATE_USER ]]; then
@@ -438,7 +440,7 @@ finish_switch() {
   if [[ -f $STATE/parked ]]; then remove_path "$STATE/parked"; fi
   retire_legacy
   prune_releases
-  update_landing || warn "Writing the landing page failed."
+  follow_default_site
 }
 
 # The switch failed. Before anything was restarted, everything goes back and the old release never noticed. After a
@@ -780,7 +782,7 @@ park_project() {
   say "Parking."
   remove_installed
   date -u +%Y-%m-%dT%H:%M:%SZ >"$STATE/parked"
-  update_landing || warn "Writing the landing page failed."
+  follow_default_site
   say "Parked. Its releases, data and settings are kept. Bring it back with: deploy $NAME"
 }
 
@@ -840,6 +842,11 @@ remove_project() {
   say "Its units and site"
   mkdir -p "$STATE"
   remove_installed
+  if [[ $(default_site) == "$NAME" ]]; then
+    remove_path "$SERVER_STATE/default-site"
+    bash "$SELF" --domain || warn "Updating what $DOMAIN shows failed; the timer tries again within a minute."
+    say "It was the default site, so $DOMAIN shows no project now."
+  fi
   say "Its folders and account"
   for path in "$DIR" "$ROOT/etc/$NAME" "$DATA" "$CACHE" "$STATUS_ROOT/$NAME" "$LOG_ROOT/$NAME" "$PROJECT_CONF" "$SPOOL/$NAME"; do
     if [[ -e $path ]]; then remove_path "$path"; fi
@@ -856,7 +863,6 @@ remove_project() {
   mv -f "$SITES.cbvps-new" "$SITES"
   remove_path "$STATE"
   update_ports
-  update_landing || warn "Writing the landing page failed."
   say "Removed. Left to do by hand (host.md §4): delete its deploy key on GitHub, its DNS record unless a wildcard covers"
   echo "it, and ${final#"$ROOT"} once nothing more is needed from it."
 }

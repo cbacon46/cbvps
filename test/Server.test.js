@@ -3,7 +3,7 @@
 // throwaway server (FakeServer.js). Linux only.
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { ENGINE, FakeServer, REPO } from './support/FakeServer.js';
@@ -65,7 +65,7 @@ test('the timer writes the Caddyfile and the server\'s sites from host.conf, and
   assert.ok(!again.log.some((line) => /^(caddy|systemctl)/.test(line)), again.log.join('\n'));
 });
 
-test('a production server is not hidden from search engines, except its admin page, and has no landing page', { skip }, () => {
+test('a production server is not hidden from search engines, except its admin page, and has no plain page', { skip }, () => {
   server.addServerRepo();
   server.hostConf({ ENVIRONMENT: 'production', BACKUP_TARGET: '/backups', ALERT_URL: 'https://alerts.example.org/x' });
   server.deploy('--auto');
@@ -89,19 +89,150 @@ test('changing ADMIN_ACCESS takes the admin page off the web, and until setup ha
   assert.equal(server.snapshot('cbvps').SETUP_NEEDED, '1');
 });
 
-test('the landing page lists the projects that are up, by their own title and description', { skip }, () => {
+// ---- The bare domain (H42, plan.md) --------------------------------------------------------------------------------
+
+const DOMAIN_SITE = 'etc/caddy/sites/cbvps.caddy';
+
+test('without a default site the bare domain shows a plain page that names no project', { skip }, () => {
   server.addServerRepo();
-  server.addProject('alpha', { files: { 'deploy/app.conf': 'NAME=alpha\nTITLE=Fish & <Chips>\nDESCRIPTION="Fresh" daily\nSTART=node a.js\n' } });
-  server.addProject('hidden', { port: 3102, files: { 'deploy/app.conf': 'NAME=hidden\nLISTED=no\nSTART=node a.js\n' } });
+  server.addProject('alpha', { files: { 'deploy/app.conf': 'NAME=alpha\nTITLE=Fish\nDESCRIPTION=Fresh daily\nLISTED=no\nSTART=node a.js\n' } });
+  assert.equal(server.deploy('--auto').status, 0);
   const page = server.read('var/lib/cbvps/landing/index.html');
   assert.match(page, /<title>example\.org<\/title>/);
-  assert.match(page, /href="https:\/\/alpha\.example\.org\/"/);
-  assert.match(page, /Fish &amp; &lt;Chips&gt;/);
-  assert.match(page, /&quot;Fresh&quot; daily/);
-  assert.doesNotMatch(page, /hidden|\{\{|<!-- projects/);
+  assert.doesNotMatch(page, /alpha|Fish|Fresh|\{\{/);
   assert.ok(server.exists('var/lib/cbvps/landing/css/Site.css'));
+  assert.match(server.read(DOMAIN_SITE), /^example\.org \{\n\timport common\n\troot \* \/var\/lib\/cbvps\/landing\n/m);
+  const { DEFAULT_SITE, DOMAIN_SITE: shown, SITE } = server.snapshot('cbvps');
+  assert.deepEqual([DEFAULT_SITE, shown, SITE], ['', '', 'example.org']);
+});
+
+test('the bare domain shows the default site, which can be changed at any time', { skip }, () => {
+  server.addServerRepo();
+  server.addProject('alpha');
+  server.addProject('page', { port: 3102, static: true });
+  server.deploy('--auto');
+
+  const run = server.deploy('--default-site', 'alpha');
+  assert.equal(run.status, 0, run.output);
+  assert.match(run.stdout, /example\.org shows alpha now/);
+  assert.ok(run.log.includes('systemctl reload-or-restart caddy'), run.log.join('\n'));
+  assert.match(server.read(DOMAIN_SITE), /^example\.org \{\n\timport common\n\treverse_proxy 127\.0\.0\.1:3101\n\}\n\nwww\.example\.org \{/m, 'served there, not redirected');
+  assert.match(server.read('etc/caddy/sites/alpha.caddy'), /^alpha\.example\.org \{/m, 'its own address stays');
+  assert.equal(server.snapshot('cbvps').DEFAULT_SITE, 'alpha');
+  assert.equal(server.snapshot('cbvps').DOMAIN_SITE, 'alpha');
+  assert.match(server.deploy().stdout, /example\.org shows alpha/);
+  assert.equal(server.deploy('--auto').output, '', 'the next pass has nothing to change');
+
+  assert.equal(server.deploy('--default-site', 'page').status, 0);
+  assert.match(server.read(DOMAIN_SITE), /root \* \/srv\/page\/current\/public\n\tfile_server\n\theader \{\n\t\tContent-Security-Policy[^}]*\n\t\}\n\}\n\nwww/);
+
+  assert.equal(server.deploy('--default-site', '--none').status, 0);
+  assert.match(server.read(DOMAIN_SITE), /cbvps\/landing/);
+  assert.equal(server.snapshot('cbvps').DEFAULT_SITE, '');
+});
+
+test('the bare domain follows the default site\'s deploys, parking and removal', { skip }, () => {
+  server.addServerRepo();
+  server.addProject('alpha');
+  server.deploy('--auto');
+  server.deploy('--default-site', 'alpha');
+
+  // A password counts from the project's next deploy, and then here too, where only Caddy may read it.
+  server.write('etc/cbvps/projects/alpha.conf', `${server.read('etc/cbvps/projects/alpha.conf')}PRIVATE_USER=me\nPRIVATE_HASH=$2a$14$abc.def/G\n`);
+  server.deploy('--auto');
+  assert.doesNotMatch(server.read(DOMAIN_SITE), /private/);
+  assert.equal(server.deploy('alpha', '--current').status, 0);
+  assert.ok(server.read(DOMAIN_SITE).includes('\timport common\n\timport private me $2a$14$abc.def/G\n'), 'never open at one of its addresses');
+  assert.equal(statSync(server.at(DOMAIN_SITE)).mode & 0o777, 0o640);
+
+  assert.equal(server.deploy('alpha', '--park').status, 0);
+  assert.match(server.read(DOMAIN_SITE), /cbvps\/landing/);
+  server.deploy('--auto');
+  assert.equal(server.snapshot('cbvps').DEFAULT_SITE, 'alpha', 'still chosen');
+  assert.equal(server.snapshot('cbvps').DOMAIN_SITE, '');
+  assert.equal(server.deploy('alpha').status, 0);
+  assert.match(server.read(DOMAIN_SITE), /127\.0\.0\.1:3101/);
+
+  const removed = server.runScript(ENGINE, ['alpha', '--remove'], { input: 'alpha\n' });
+  assert.equal(removed.status, 0, removed.output);
+  assert.match(server.read(DOMAIN_SITE), /cbvps\/landing/);
+  assert.ok(!server.exists('var/lib/cbvps/state/cbvps/default-site'), 'one added later under its name isn\'t chosen');
+});
+
+test('only a project that is up can be the default site', { skip }, () => {
+  server.addServerRepo();
+  server.addProject('alpha');
+  server.addProject('later', { port: 3102, deploy: false });
+  server.deploy('--auto');
+  server.deploy('later', '--park');
+  /** @type {[string[], RegExp][]} */
+  const cases = [
+    [['nothere'], /isn't a project/], [['cbvps'], /isn't a project/], [['later'], /isn't up/],
+    [[], /Usage/], [['--auto'], /Usage/], [['alpha', 'later'], /Usage/],
+  ];
+  for (const [args, why] of cases) {
+    const run = server.deploy('--default-site', ...args);
+    assert.equal(run.status, 1, args.join(' '));
+    assert.match(run.stderr, why);
+    assert.ok(!server.exists('var/lib/cbvps/state/cbvps/default-site'), args.join(' '));
+  }
+});
+
+test('on production the bare domain is served once a default site is chosen, and open to search engines', { skip }, () => {
+  server.addServerRepo();
+  server.hostConf({ ENVIRONMENT: 'production', BACKUP_TARGET: '/backups', ALERT_URL: 'https://alerts.example.org/x' });
+  server.addProject('alpha');
+  server.deploy('--auto');
+  assert.ok(!server.exists(DOMAIN_SITE));
+  assert.equal(server.deploy('--default-site', 'alpha').status, 0);
+  assert.match(server.read(DOMAIN_SITE), /^example\.org \{\n\timport common\n\treverse_proxy/m);
+  assert.doesNotMatch(server.read(DOMAIN_SITE), /Robots/);
+  assert.equal(server.snapshot('cbvps').SITE, 'example.org', 'the monitor watches its certificate');
   server.deploy('alpha', '--park');
-  assert.doesNotMatch(server.read('var/lib/cbvps/landing/index.html'), /alpha/);
+  assert.match(server.read(DOMAIN_SITE), /cbvps\/landing/);
+  assert.ok(server.exists('var/lib/cbvps/landing/index.html'));
+  server.deploy('--default-site', '--none');
+  assert.ok(!server.exists(DOMAIN_SITE));
+});
+
+test('a project with the bare domain among its own host names takes it over, and gives it back', { skip }, () => {
+  server.addServerRepo();
+  server.addProject('alpha');
+  server.addProject('beta', { port: 3102 });
+  server.deploy('--auto');
+  const conf = server.read('etc/cbvps/projects/alpha.conf');
+  server.write('etc/cbvps/projects/alpha.conf', `${conf.replace(/^HOSTS=.*\n/m, '')}HOSTS=example.org www.example.org\n`);
+  const run = server.deploy('alpha', '--current');
+  assert.equal(run.status, 0, run.output);
+  assert.ok(!server.exists(DOMAIN_SITE), 'two sites can\'t have one address');
+  assert.match(server.read('etc/caddy/sites/alpha.caddy'), /^example\.org \{/m);
+  server.deploy('--auto');
+  assert.ok(!server.exists(DOMAIN_SITE));
+  assert.equal(server.snapshot('cbvps').DOMAIN_SITE, 'alpha');
+  assert.equal(server.snapshot('cbvps').SITE, '');
+  const other = server.deploy('--default-site', 'beta');
+  assert.equal(other.status, 1);
+  assert.match(other.stderr, /one of alpha's own host names/);
+
+  server.write('etc/cbvps/projects/alpha.conf', conf);
+  server.deploy('alpha', '--current');
+  server.deploy('--auto');
+  assert.match(server.read(DOMAIN_SITE), /cbvps\/landing/);
+});
+
+test('a default site Caddy refuses changes nothing', { skip }, () => {
+  server.addServerRepo();
+  server.addProject('alpha');
+  server.deploy('--auto');
+  const before = server.read(DOMAIN_SITE);
+  const caddy = readFileSync(join(server.bin, 'caddy'), 'utf8');
+  writeFileSync(join(server.bin, 'caddy'), '#!/bin/sh\nexit 1\n');
+  const run = server.deploy('--default-site', 'alpha');
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /Nothing was changed/);
+  assert.equal(server.read(DOMAIN_SITE), before);
+  assert.ok(!server.exists('var/lib/cbvps/state/cbvps/default-site'));
+  writeFileSync(join(server.bin, 'caddy'), caddy);
 });
 
 // ---- Its own versions ----------------------------------------------------------------------------------------------

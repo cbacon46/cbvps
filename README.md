@@ -23,7 +23,7 @@ It is bash, Caddy, systemd and Node's own modules. There are no packages to inst
 
 In a clone of this repo:
 - `npm test`: the checks. `test/install/run`: an install on a throwaway server (Docker)
-- `npm run preview`, `npm run preview:admin`: the landing page and the admin page, with made-up projects
+- `npm run preview`, `npm run preview:admin`: the plain page at the bare domain, and the admin page with made-up projects
 - `npm run admin -- [server]`: a live admin page over SSH
 - `npm run promote -- <name> <folder>`: send what staging runs to production
 - `npm run new-project -- <name> <folder> [--static]`: a starting `deploy/` folder for a project

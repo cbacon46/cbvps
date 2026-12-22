@@ -217,12 +217,13 @@ write_server_status() {
     latest=$(offered_version)
   fi
   if ! setup_done; then setup=1; fi
-  if [[ ${LANDING_PAGE:-} == yes ]]; then site=${DOMAIN:-}; fi
+  if serves_domain; then site=$DOMAIN; fi
   put_status snapshot "$(printf '%s\n' "NAME=$NAME" "COMMIT=$commit" "COMMIT_DATE=$date" "SUBJECT=$subject" \
     "BRANCH=$branch" "WAITING=$waiting" "AUTO_UPDATE=$(auto_update "$NAME")" "HOLD=$(marker "$SERVER_STATE/hold")" \
     "FAILED=$(marker "$SERVER_STATE/failed")" "REPO_URL=${repo:-}" "SITE=$site" "VERSION=$version" "LATEST=$latest" \
     "CHANNEL=${CHANNEL:-}" "ENVIRONMENT=${ENVIRONMENT:-}" "DOMAIN=${DOMAIN:-}" "ADMIN_ACCESS=${ADMIN_ACCESS:-}" \
     "BACKUPS=${BACKUP_TARGET:+1}" "ALERTS=${ALERT_URL:+1}" "SETUP_NEEDED=$setup" \
+    "DEFAULT_SITE=$(default_site)" "DOMAIN_SITE=$(domain_site)" \
     "UPDATED=$(date -u +%Y-%m-%dT%H:%M:%SZ)")" &&
     put_status commits "$commits" &&
     put_status units "$(server_units)"
@@ -243,6 +244,11 @@ list_status() {
     if [[ -n $(offered_version) ]]; then note "version $(offered_version) is available: cbvps upgrade"; fi
     if [[ $(auto_update "$NAME") == off ]]; then note 'auto update is off'; fi
     if [[ -f $SERVER_STATE/failed ]]; then note "failed: $(cut -c1-7 "$SERVER_STATE/failed")"; fi
+    if [[ -n $(domain_site) ]]; then
+      note "$DOMAIN shows $(domain_site)"
+    elif [[ -n $(default_site) ]]; then
+      note "$DOMAIN shows a plain page until $(default_site), the default site, is up"
+    fi
     if ! setup_done; then note 'this version needs setup run again: sudo cbvps-setup'; fi
     last_entry
   fi

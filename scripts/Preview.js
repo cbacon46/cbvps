@@ -1,7 +1,7 @@
 // @ts-check
-// Serves public/ on this computer to look at the page before deploying (plan.md §4): `npm run preview`, then open
-// http://localhost:8080. Made-up projects stand in for the list the engine fills in (engine/lib/render.sh), and the
-// headers are the ones Caddy sends, so a change the security policy would block shows up here too. PORT changes the port.
+// Serves public/, the plain page, on this computer to look at it before deploying (plan.md §2): `npm run preview`, then
+// open http://localhost:8080. The domain is made up, and the headers are the ones Caddy sends, so a change the security
+// policy would block shows up here too. PORT changes the port.
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
@@ -22,23 +22,6 @@ const HEADERS = {
 };
 
 const DOMAIN = 'example.org';
-const PROJECTS = [
-  { name: 'shop', title: 'Shop', text: 'Orders and stock' },
-  { name: 'dice', title: 'Dice', text: '' },
-];
-
-/** The page as the engine writes it. @param {string} page */
-function fillIn(page) {
-  const cards = PROJECTS.map(({ name, title, text }) => `
-      <li>
-        <a class="project" href="https://${name}.${DOMAIN}/">
-          <span class="project-name">${title}</span>${text && `
-          <span class="project-text">${text}</span>`}
-          <span class="project-host">${name}.${DOMAIN}</span>
-        </a>
-      </li>`).join('');
-  return page.replaceAll('{{DOMAIN}}', DOMAIN).replace('<!-- projects -->', cards.trim());
-}
 
 const server = createServer(async (request, response) => {
   let path;
@@ -56,7 +39,7 @@ const server = createServer(async (request, response) => {
   try {
     const body = await readFile(file);
     response.writeHead(200, { ...HEADERS, 'Content-Type': type });
-    response.end(path === '/' ? fillIn(body.toString('utf8')) : body);
+    response.end(path === '/' ? body.toString('utf8').replaceAll('{{DOMAIN}}', DOMAIN) : body);
   } catch {
     notFound(response);
   }

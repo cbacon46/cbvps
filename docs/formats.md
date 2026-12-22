@@ -26,7 +26,7 @@ The engine (root, bash), the monitor and the admin page (no privileges, Node) sh
 | `DISK_KB` | its data, releases and cache; measured hourly |
 | `UPDATED` | when this was written |
 
-`cbvps`'s own has `NAME`, `COMMIT`, `COMMIT_DATE`, `SUBJECT`, `BRANCH`, `WAITING`, `AUTO_UPDATE`, `HOLD`, `FAILED`, `REPO_URL`, `SITE` (empty without a landing page), `UPDATED`, and: `VERSION` (what is installed), `LATEST` (a newer version its channel offers, or empty), `CHANNEL`, `ENVIRONMENT`, `DOMAIN`, `ADMIN_ACCESS`, `BACKUPS` and `ALERTS` (`1` when set up), `SETUP_NEEDED` (`1` until setup is run again).
+`cbvps`'s own has `NAME`, `COMMIT`, `COMMIT_DATE`, `SUBJECT`, `BRANCH`, `WAITING`, `AUTO_UPDATE`, `HOLD`, `FAILED`, `REPO_URL`, `SITE` (`DOMAIN` while cbvps serves it, or empty), `UPDATED`, and: `VERSION` (what is installed), `LATEST` (a newer version its channel offers, or empty), `CHANNEL`, `ENVIRONMENT`, `DOMAIN`, `ADMIN_ACCESS`, `BACKUPS` and `ALERTS` (`1` when set up), `SETUP_NEEDED` (`1` until setup is run again), `DEFAULT_SITE` (the project chosen for the bare domain, or empty), `DOMAIN_SITE` (the project it shows now: that one while it is up, or one that has `DOMAIN` among its own `HOSTS`, and then `SITE` is empty; or empty).
 
 **`commits`:** the branch's last 20, newest first: `<40 hex><TAB><date><TAB><subject>`. The first `WAITING` of them are the ones waiting.
 
@@ -67,8 +67,10 @@ auto-update off
 set <NAME>=<value> [<NAME>=<value> ...]
 backup
 updates
+default-site <project>
+default-site --none
 ```
-`cbvps` may hold only `deploy`, `backup`, `updates` and `auto-update …`; a project anything but `backup` and `updates`. The page writes `.<name>.<random>` first and links it to `<name>`, so "already exists" is "already queued". The handler takes only regular files owned by `cbvps-admin`, named for a known project, matching a form above exactly and at most 1000 bytes long; removes every entry when done, valid or not; and logs a bad one by name and reason, never by content. What `set` may change, and to what, the engine checks when it runs (host.md H41).
+`cbvps` may hold only `deploy`, `backup`, `updates`, `auto-update …` and `default-site …`; a project anything but `backup`, `updates` and `default-site …`. The page writes `.<name>.<random>` first and links it to `<name>`, so "already exists" is "already queued". The handler takes only regular files owned by `cbvps-admin`, named for a known project, matching a form above exactly and at most 1000 bytes long; removes every entry when done, valid or not; and logs a bad one by name and reason, never by content. What `set` may change, and to what, and whether a project can be the default site, the engine checks when it runs (host.md H41, H42).
 
 ## 4. The monitor
 `/var/lib/cbvps-monitor/<name>.json`, `644`, owned by `cbvps-monitor`; rewritten every minute. One per project and `server.json`. Times are seconds since the epoch.
@@ -98,5 +100,6 @@ updates
 | `/etc/cbvps/backup.env` | `600`: `RESTIC_PASSWORD` and the target's credentials |
 | `/etc/cbvps/setup-version` | the `SETUP_VERSION` setup last ran for |
 | `/var/lib/cbvps/state/<name>/` | `700`: `hold`, `failed`, `parked`, `auto-update`, `installed`, `pending`, and `release/<release>/` with the `app.conf` and `.env.example` git had for it. Not in the project's own folder, where its account could swap one for a link |
-| `/var/lib/cbvps/landing/` | the generated landing page |
+| `/var/lib/cbvps/state/cbvps/default-site` | the project the bare domain shows (host.md H42); no file: none is chosen |
+| `/var/lib/cbvps/landing/` | the plain page (plan.md), filled in |
 | `/var/lib/cbvps-admin/` | `700`, `cbvps-admin`'s: passkeys and the one-time link ([admin.md](admin.md)) |

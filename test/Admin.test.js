@@ -702,6 +702,8 @@ test('a request file has exactly the contract\'s name and content', async (t) =>
     { name: 'cbvps', form: { action: 'auto-update', value: 'off' }, content: 'auto-update off\n' },
     { name: 'cbvps', form: { action: 'backup' }, content: 'backup\n' },
     { name: 'cbvps', form: { action: 'updates' }, content: 'updates\n' },
+    { name: 'cbvps', form: { action: 'default-site', value: 'alpha' }, content: 'default-site alpha\n' },
+    { name: 'cbvps', form: { action: 'default-site', value: '--none' }, content: 'default-site --none\n' },
   ];
   for (const { name, form, content } of cases) {
     const reply = await post(port, name, form);
@@ -730,6 +732,11 @@ test('an action that isn\'t the project\'s, or a commit not in its list, writes 
     ['cbvps', { action: 'redeploy' }],
     ['cbvps', { action: 'park' }],
     ['cbvps', { action: 'restart' }],
+    ['cbvps', { action: 'default-site' }],
+    ['cbvps', { action: 'default-site', value: 'nothere' }],
+    ['cbvps', { action: 'default-site', value: 'cbvps' }],
+    ['cbvps', { action: 'default-site', value: 'alpha\ndeploy' }],
+    ['alpha', { action: 'default-site', value: 'alpha' }],
   ];
   for (const [name, form] of bad) {
     const reply = await post(port, /** @type {string} */ (name), /** @type {Record<string, string>} */ (form));
@@ -1018,6 +1025,43 @@ test('settings show as names with set, empty or missing, and never a value', asy
   const settings = section((await send(port, '/project/alpha')).body, 'Settings');
   assert.deepEqual([...settings.matchAll(/<code>(\w+)<\/code> <span class="\w+">(\w+)</g)].map(([, name, state]) => `${name} ${state}`),
     ['SMTP_URL missing', 'OTHER empty', 'SECRET set']);
+});
+
+test('the server\'s page shows the default site and changes it to a project that is up (A9, host.md H42)', async (t) => {
+  const root = makeRoot(t);
+  /** @param {Record<string, string>} server @param {Record<string, string>} [alpha] */
+  const shown = async (server, alpha = {}) => {
+    writeFixture(root, { alpha, server });
+    return section((await send(port, '/project/cbvps')).body, 'Default site');
+  };
+  writeFixture(root);
+  const { port } = await serve(t, root);
+
+  const none = await shown({});
+  assert.match(none, /None is chosen, so <strong>example\.org<\/strong> shows a plain page/);
+  assert.match(none, /<option value="--none" selected>none<\/option>\s*<option value="alpha">alpha<\/option>/);
+  assert.match(await shown({ SITE: '' }), /nothing answers at <strong>example\.org/);
+  const ask = await send(port, '/project/cbvps/confirm?action=default-site&value=alpha');
+  assert.equal(ask.status, 200, ask.body);
+  assert.match(ask.body, /Make alpha the default site\?/);
+  assert.match(ask.body, /sudo cbvps default-site alpha/);
+
+  const chosen = await shown({ DEFAULT_SITE: 'alpha', DOMAIN_SITE: 'alpha' });
+  assert.match(chosen, /<strong>example\.org<\/strong> shows <a href="\/project\/alpha">alpha<\/a>/);
+  assert.match(chosen, /<option value="alpha" selected>/);
+  assert.match((await send(port, '/project/cbvps/confirm?action=default-site&value=alpha')).body, /Nothing to change/);
+  assert.match((await send(port, '/project/cbvps/confirm?action=default-site&value=--none')).body, /Have no default site\?/);
+
+  const parked = await shown({ DEFAULT_SITE: 'alpha', DOMAIN_SITE: '' }, { PARKED: '2026-12-19T10:00:00Z' });
+  assert.match(parked, /is chosen, but it isn't up|is chosen, but it isn&#39;t up/);
+  assert.match(parked, /<option value="alpha" selected>/, 'it is still the one chosen');
+  await shown({}, { PARKED: '2026-12-19T10:00:00Z' });
+  assert.equal((await post(port, 'cbvps', { action: 'default-site', value: 'alpha' })).status, 400, 'a parked one can\'t be chosen');
+
+  const taken = await shown({ SITE: '', DOMAIN_SITE: 'alpha' });
+  assert.match(taken, /own host names/);
+  assert.doesNotMatch(taken, /<form/);
+  assert.equal((await post(port, 'cbvps', { action: 'default-site', value: 'alpha' })).status, 400);
 });
 
 test('settings with choices show theirs, and can be changed to those only (A11, host.md H41)', async (t) => {

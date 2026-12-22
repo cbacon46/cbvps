@@ -1,22 +1,22 @@
 # cbvps
 
-Installs on a bare Ubuntu 26.04 VPS from one config file and deploys projects to it: the setup script, the deploy engine, the monitor, backups, the landing page, and the admin page, at `https://admin.<DOMAIN>` with passkeys and by SSH tunnel. Bash for what runs as root, Node built-ins for the monitor, the admin page, the tests and the scripts, static HTML and CSS for the landing page. No build step and no packages. **It is a product for any server: nothing in this repo names one** (host.md H38).
+Installs on a bare Ubuntu 26.04 VPS from one config file and deploys projects to it: the setup script, the deploy engine, the monitor, backups, the plain page at the bare domain, and the admin page, at `https://admin.<DOMAIN>` with passkeys and by SSH tunnel. Bash for what runs as root, Node built-ins for the monitor, the admin page, the tests and the scripts, static HTML and CSS for the plain page. No build step and no packages. **It is a product for any server: nothing in this repo names one** (host.md H38).
 
 ## Source of Truth
 Every decision is in `docs/`. Read the relevant document before starting work.
 
 | Document | Covers |
 |---|---|
-| `docs/host.md` | The server: setup, config, Caddy, the engine, deploys, versions, environments (H1–H41) |
+| `docs/host.md` | The server: setup, config, Caddy, the engine, deploys, versions, environments (H1–H42) |
 | `docs/projects.md` | What a project's repo provides: `deploy/app.conf` and hooks |
 | `docs/formats.md` | The files the engine, the monitor and the admin page share. Change a format there first |
 | `docs/admin.md` | The admin page: what it shows and does, and who gets in on the web (A1–A25) |
-| `docs/plan.md` | The landing page (C1–C10) |
+| `docs/plan.md` | The bare domain: the default site, or the plain page (C1–C10) |
 | `docs/install.md`, `docs/releasing.md` | What the owner types: installing, backups, production, moving a v1 server over; making a version |
 
 ## Rules for Claude
 - If the work needs a decision changed, **stop and ask**. Once the change is agreed, update that document's decision table.
-- **Never add a package**, a script on the landing page, or a file from another host (C2, C9). Ask first if something seems to need one.
+- **Never add a package**, a script on the plain page, or a file from another host (C2, C9). Ask first if something seems to need one.
 - **The engine runs as root on live servers.** Every absolute path in `engine/` goes through `CBVPS_ROOT`, so the tests can't touch the real `/etc`, even when they run as root. Never read `app.conf`, `host.conf` or an env file by running it. Everything from a project's repo is matched against a strict pattern before it goes into a file (`engine/lib/render.sh`).
 - **Only `remove_path` in `engine/lib/remove.sh` deletes**, and only what `may_remove` allows. A test may ask `may_remove` about a real path; it never hands one to `remove_path`.
 - **`host/cbvps-setup` is run by hand only**, never by the deploy. A change that needs it run again raises `SETUP_VERSION` (`engine/lib/common.sh`), and what needs it stays off until then (`unit_wanted`).
@@ -42,7 +42,7 @@ host/       cbvps-setup, host.conf.example, journald.conf, release-signers
 engine/     deploy.sh and lib/ (the engine), cbvps, deploy, add-site and remove-site (the commands), the units, files (what an upgrade installs)
 monitor/    Monitor.js and its modules: health, uptime, alerts
 admin/      the admin page: Server.js and its modules, EnrollLink.js, css/Admin.css, js/Passkeys.js (the only script)
-public/     the landing page: Index.html, Favicon.svg, css/
+public/     the plain page at the bare domain: Index.html, Favicon.svg, css/
 template/   app/ and static/: the starting deploy/ folder for each kind of project (`{{KEY}}` filled in by NewProject.js)
 scripts/    what the owner runs on their computer: Admin.js, Promote.js, NewProject.js, Servers.js (reads servers.conf), and the previews
 test/       one file per part; Joins.test.js runs the engine and the admin page together; support/FakeServer.js; fixtures/deploy-v1.sh, the v1 engine; install/, the real install

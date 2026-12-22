@@ -4,8 +4,8 @@
 // numbers, the clock) are passed in, so the tests and the preview can use stand-ins.
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { makePaths, SERVER_NAME } from './Paths.js';
-import { knownName, readProject, readSites, readSnapshot, rollbackChoices } from './Status.js';
+import { makePaths, NO_SITE, SERVER_NAME } from './Paths.js';
+import { isDomainTaken, knownName, readProject, readSites, readSitesUp, readSnapshot, rollbackChoices } from './Status.js';
 import { isFresh, readMeasured, readServerMeasured } from './Monitor.js';
 import { deployLog, realHealthCheck, realHostNumbers, realRunner, runningLog, serviceState, unitLog } from './System.js';
 import { requestContent, writeRequest } from './Requests.js';
@@ -54,19 +54,22 @@ const RISKY = ['rollback', 'park'];
 
 /**
  * The action asked for, when it is one this project has, with its value checked: for a rollback a commit from its
- * list (A17), for auto update `on` or `off`, for settings `NAME=value …`, each one of that setting's choices (A11).
+ * list (A17), for auto update `on` or `off`, for settings `NAME=value …`, each one of that setting's choices (A11), for
+ * the default site a project that is up, or NO_SITE.
  * @param {ProjectStatus} project
  * @param {string | null} action
  * @param {string | null} value
+ * @param {string[]} [sitesUp] for the default site
  * @returns {{ action: Action, value: string | null, choice: import('./Status.js').RollbackChoice | null } | null}
  */
-export function checkAction(project, action, value) {
+export function checkAction(project, action, value, sitesUp = []) {
   const { snapshot, isServer } = project;
   switch (action) {
     case 'deploy': return { action, value: null, choice: null };
     case 'auto-update': return value === 'on' || value === 'off' ? { action, value, choice: null } : null;
     case 'backup': return isServer && snapshot?.backups ? { action, value: null, choice: null } : null;
     case 'updates': return isServer ? { action, value: null, choice: null } : null;
+    case 'default-site': return isServer && value && (value === NO_SITE || (sitesUp.includes(value) && !isDomainTaken(snapshot))) ? { action, value, choice: null } : null;
     case 'redeploy': return !isServer ? { action, value: null, choice: null } : null;
     // Neither a static nor a parked project has a service running.
     case 'restart': return !isServer && !snapshot?.isStatic && !snapshot?.parked ? { action, value: null, choice: null } : null;
@@ -170,7 +173,7 @@ export function createHandler(options = {}) {
   async function project({ response, frame }, name) {
     if (name === SERVER_NAME) {
       const server = await serverView();
-      return send(response, 200, serverPage(frame, { server, ...await tails(server.project), now: now() }));
+      return send(response, 200, serverPage(frame, { server, sitesUp: await readSitesUp(paths), ...await tails(server.project), now: now() }));
     }
     const shown = await view(name);
     send(response, 200, projectPage(frame, {
@@ -229,7 +232,10 @@ export function createHandler(options = {}) {
         .map((setting) => `${setting.name}=${query.get(setting.name)}`).join(' ');
       if (!value) return refuse(context, 400, 'Nothing to change', 'Those are the settings it has now.', projectUrl(name));
     }
-    const asked = checkAction(status, query.get('action'), value);
+    if (query.get('action') === 'default-site' && value === (status.snapshot?.defaultSite ?? NO_SITE)) {
+      return refuse(context, 400, 'Nothing to change', 'That is the default site now.', projectUrl(name));
+    }
+    const asked = checkAction(status, query.get('action'), value, await readSitesUp(paths));
     if (!asked) return notAnAction(context, name);
     if (mustCheck(context, name, asked)) return;
     send(context.response, 200, confirmPage(context.frame, { project: status, ...asked, now: now() }));
@@ -241,7 +247,7 @@ export function createHandler(options = {}) {
     if (body === null) return refuse(context, 413, 'Too big', 'That request is too big.', projectUrl(name));
     const form = new URLSearchParams(body);
     const status = await readProject(paths, name, now());
-    const asked = checkAction(status, form.get('action'), form.get('value'));
+    const asked = checkAction(status, form.get('action'), form.get('value'), await readSitesUp(paths));
     if (!asked) return notAnAction(context, name);
     if (mustCheck(context, name, asked)) return;
     // A12: one request per project at a time.

@@ -1,7 +1,7 @@
 # The Admin Page
 
 **Status:** v2.0 (the overhaul: on the web with passkeys as well as over SSH, an overview that starts with what is wrong, numbers from the monitor, a log file per deploy, more actions) · **Updated:** 2026-12-22
-**Related:** [host.md](host.md) (the server and the engine, H1–H41) · [formats.md](formats.md) (the status files, logs, requests and monitor files it shares with them)
+**Related:** [host.md](host.md) (the server and the engine, H1–H42) · [formats.md](formats.md) (the status files, logs, requests and monitor files it shares with them)
 
 One page to run the server from: what is up, what needs attention, what each deploy did, and the buttons to act on it. It is at `https://admin.<DOMAIN>`, opened with a passkey, and through an SSH tunnel, which needs none.
 
@@ -17,8 +17,8 @@ A number that is missing was dropped or moved to host.md or formats.md.
 | A5 | **Actions are request files** ([formats.md](formats.md) §3), which the engine checks and runs as root (H21). The page runs nothing itself |
 | A6 | **It reads files, not projects:** the status folder, the monitor's files and the deploys' logs. Nothing about the server is built in: its domain, environment and settings are in `cbvps`'s snapshot. It can't read a clone, a project's data, an env file or `host.conf` |
 | A8 | **Health and usage are the monitor's.** When a project's file is missing or more than 5 minutes old, the page asks systemd and the health path itself, and says the monitor has stopped |
-| A9 | **Actions:** a project has Deploy, Redeploy, Restart, Park, Roll back, Auto update on or off, and Change for the settings it offers choices for (A11). The server has Upgrade, Install security updates, Back up now, and Auto update. A static project has no Restart; a parked one has only the deploys, which bring it back, and auto update. A hold and auto update off are said apart: the next deploy releases a hold, and never turns auto update on (H33) |
-| A11 | **The server's settings are shown, not changed:** the branch, the channel, the environment. A project's own are listed by name as set, empty, missing, or default (optional, and not on the server), without a value. **The exception is a setting its `app.conf` lists choices for (host.md H41):** the page says which of them it has, and changes it to another. A value that isn't one of the choices is never shown. (Was: none could be changed here; the owner wanted to switch an app's AI model and effort from the page) |
+| A9 | **Actions:** a project has Deploy, Redeploy, Restart, Park, Roll back, Auto update on or off, and Change for the settings it offers choices for (A11). The server has Upgrade, Install security updates, Back up now, Auto update, and Change for the default site: the project the bare domain shows, or none (host.md H42). A static project has no Restart; a parked one has only the deploys, which bring it back, and auto update. A hold and auto update off are said apart: the next deploy releases a hold, and never turns auto update on (H33) |
+| A11 | **The server's settings are shown, not changed:** the branch, the channel, the environment. The default site is the exception (A9): it is a choice among the projects, not a line in `host.conf`. A project's own are listed by name as set, empty, missing, or default (optional, and not on the server), without a value. **Of those, the exception is a setting its `app.conf` lists choices for (host.md H41):** the page says which of them it has, and changes it to another. A value that isn't one of the choices is never shown. (Was: none could be changed here; the owner wanted to switch an app's AI model and effort from the page) |
 | A12 | **One request per project at a time.** While one is queued or running the page shows that, with the log so far, in place of the buttons; a second is refused |
 | A13 | **cbvps itself is "Server"** on the page; `cbvps` is its name in URLs, files and commands |
 | A14 | **Plain pages:** rendered on the server, plain forms, no inline script or style. `Content-Security-Policy: default-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'`, and `no-store`. The one script is `js/Passkeys.js`, on the pages that ask for a passkey; over SSH there is none. Everything from a repo, a log or a file is escaped, and characters that hide or reorder text are dropped. Links go only to the projects' sites and to `https://github.com/`. While something runs the page reloads itself with `<meta http-equiv="refresh">` |
@@ -41,10 +41,10 @@ A number that is missing was dropped or moved to host.md or formats.md.
 |---|---|
 | `GET /` | How many are down, failed and healthy. **Needs attention**, worst first: projects down, a failed or missed backup, failed deploys, the disk, the timer or monitor stopped, a reboot or security updates due, certificates ending, missing settings, a new version. A row per project, problems first. The server's numbers |
 | `GET /project/<name>` | What is wrong, with the end of the log; what is deployed and what waits, with GitHub's compare link; uptime by day, response time, outages, memory, CPU, restarts, disk, certificate; the actions; the rollback list; settings by name, with a list for each that has choices; the last 20 deploys |
-| `GET /project/cbvps` | The server: version, channel, environment, security updates, backups, alerts, its numbers, its own deploys |
+| `GET /project/cbvps` | The server: version, channel, environment, the default site, security updates, backups, alerts, its numbers, its own deploys |
 | `GET /project/<name>/logs?unit=&lines=` | A18 |
 | `GET /project/<name>/deploy-log?log=<file>` | A18: only a file that project's history names |
-| `GET /project/<name>/confirm?action=&value=` | A16. `value` is the commit of `rollback`, `on` or `off` for `auto-update`, or `NAME=value …` for `set`, which also takes a field per setting, as the form sends them |
+| `GET /project/<name>/confirm?action=&value=` | A16. `value` is the commit of `rollback`, `on` or `off` for `auto-update`, a project or `--none` for `default-site`, or `NAME=value …` for `set`, which also takes a field per setting, as the form sends them |
 | `POST /project/<name>/action` | `action` and `value`: writes the request |
 | `GET /devices`, `/devices/confirm`, `POST /devices/action` | The passkeys: add (`link`), `remove`, `sign-out` everywhere |
 

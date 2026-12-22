@@ -1,5 +1,5 @@
 # The files the engine writes itself (host.md H30): a project's units and Caddy site from its deploy/app.conf, and the
-# server's own Caddy files and landing page from host.conf. Everything from a project's repo is matched against a strict
+# server's own Caddy files and plain page from host.conf. Everything from a project's repo is matched against a strict
 # pattern before it goes into a file root installs.
 # shellcheck shell=bash disable=SC2034,SC2154
 
@@ -9,13 +9,13 @@ COMMAND_PATTERN='^[A-Za-z0-9][A-Za-z0-9 ._/=:@,+-]*$'
 SETTING_PATTERN='[A-Z][A-Z0-9_]{0,63}'
 CHOICE_PATTERN='[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,99}'
 # deploy/app.conf's values (projects.md §1), set by read_app_conf. Jobs: "<name>|<calendar>|<command>".
-TITLE= DESCRIPTION= LISTED= START= HEALTH_PATH= MEMORY= KEEP_BACKUPS= ROLLBACK_AFTER_MIGRATE= PRIVATE= PUBLIC= CSP= STATIC=
+TITLE= START= HEALTH_PATH= MEMORY= KEEP_BACKUPS= ROLLBACK_AFTER_MIGRATE= PRIVATE= PUBLIC= CSP= STATIC=
 JOBS=()
 
 # Reads and checks an app.conf's text. A bad line refuses the deploy.
 read_app_conf() {
   local text=$1 line key value name=
-  TITLE= DESCRIPTION= LISTED=yes START= HEALTH_PATH=/healthz MEMORY=512M KEEP_BACKUPS=10 ROLLBACK_AFTER_MIGRATE=no
+  TITLE= START= HEALTH_PATH=/healthz MEMORY=512M KEEP_BACKUPS=10 ROLLBACK_AFTER_MIGRATE=no
   PRIVATE=no PUBLIC=public CSP="default-src 'self'; frame-ancestors 'none'" STATIC=
   JOBS=()
   while IFS= read -r line; do
@@ -28,8 +28,9 @@ read_app_conf() {
     case $key in
       NAME) name=$value ;;
       TITLE) check_value "$key" "$value" '^.{1,80}$'; TITLE=$value ;;
-      DESCRIPTION) check_value "$key" "$value" '^.{0,200}$'; DESCRIPTION=$value ;;
-      LISTED | ROLLBACK_AFTER_MIGRATE | PRIVATE)
+      # For the list of projects there was at the bare domain (plan.md C3). A repo that still has them deploys.
+      DESCRIPTION | LISTED) ;;
+      ROLLBACK_AFTER_MIGRATE | PRIVATE)
         check_value "$key" "$value" '^(yes|no)$'
         printf -v "$key" '%s' "$value"
         ;;
@@ -186,7 +187,7 @@ render_server() {
   local out=$1
   mkdir -p "$out/etc/caddy/sites"
   render_caddyfile >"$out/etc/caddy/Caddyfile"
-  if [[ $LANDING_PAGE == yes ]]; then render_landing_site >"$out/etc/caddy/sites/cbvps.caddy"; fi
+  if serves_domain; then render_domain_site >"$out/etc/caddy/sites/cbvps.caddy"; fi
   if [[ $ADMIN_ACCESS == web ]] && setup_done; then render_admin_site >"$out/etc/caddy/sites/cbvps-admin.caddy"; fi
 }
 
@@ -246,10 +247,22 @@ import /etc/caddy/sites/*.caddy
 CADDY
 }
 
-render_landing_site() {
-  cat <<CADDY
-# The landing page (docs/plan.md). Written by cbvps from /etc/cbvps/host.conf. Changes made here are lost.
-$DOMAIN {
+# What a project's own address serves, as its last deploy installed it (render_project_site): the inside of its site
+# file's first block. Nothing while it is parked, or before its first deploy here.
+#   $1 the project
+installed_site() {
+  local file=$ROOT/etc/caddy/sites/$1.caddy
+  if [[ -f $file && $(head -n 1 "$file") == "$GENERATED" ]]; then sed -n '2,/^}$/{/^\t/p}' "$file"; fi
+}
+
+# The bare domain (docs/plan.md C1): the default site as at its own address, or the plain page.
+render_domain_site() {
+  local shown inside=
+  shown=$(domain_site)
+  if [[ -n $shown ]]; then inside=$(installed_site "$shown"); fi
+  if [[ -z $inside ]]; then
+    inside=$(
+      cat <<'CADDY'
 	import common
 	root * /var/lib/cbvps/landing
 	file_server
@@ -258,6 +271,13 @@ $DOMAIN {
 		X-Content-Type-Options "nosniff"
 		Referrer-Policy "same-origin"
 	}
+CADDY
+    )
+  fi
+  cat <<CADDY
+# The bare domain: ${shown:-the plain page} (docs/plan.md). Written by cbvps. Changes made here are lost.
+$DOMAIN {
+$inside
 }
 
 www.$DOMAIN {
@@ -289,33 +309,5 @@ admin.$DOMAIN {
 CADDY
 }
 
-html_text() {
-  sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g' <<<"$1"
-}
-
-# The landing page: a card for each project that is up, by its own TITLE and DESCRIPTION, except those with LISTED=no.
-render_landing_page() {
-  local name conf title description host shown cards=
-  for name in $(site_names 2>/dev/null); do
-    conf=$(running_file "$name" app.conf)
-    if [[ -z $conf || -f $STATE_ROOT/$name/parked || $(conf_value "$conf" LISTED) == no ]]; then continue; fi
-    title=$(conf_value "$conf" TITLE)
-    description=$(conf_value "$conf" DESCRIPTION)
-    host=$(conf_value "$(cat "$PROJECTS_DIR/$name.conf" 2>/dev/null || true)" HOSTS)
-    host=${host%% *}
-    host=${host:-$name.$DOMAIN}
-    if [[ ! $host =~ $HOSTNAME_PATTERN ]]; then continue; fi
-    shown=
-    if [[ -n $description ]]; then shown=$'\n'"          <span class=\"project-text\">$(html_text "$description")</span>"; fi
-    cards+="
-      <li>
-        <a class=\"project\" href=\"https://$host/\">
-          <span class=\"project-name\">$(html_text "${title:-$name}")</span>$shown
-          <span class=\"project-host\">$host</span>
-        </a>
-      </li>"
-  done
-  sed "s/{[{]DOMAIN}}/$DOMAIN/g" "$SERVER_DIR/public/Index.html" | while IFS= read -r line || [[ -n $line ]]; do
-    if [[ $line == *'<!-- projects -->'* ]]; then printf '%s\n' "${cards#$'\n'}"; else printf '%s\n' "$line"; fi
-  done
-}
+# The plain page (docs/plan.md C3), with this server's domain. It names no project.
+render_plain_page() { sed "s/{[{]DOMAIN}}/$DOMAIN/g" "$SERVER_DIR/public/Index.html"; }
