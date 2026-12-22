@@ -76,12 +76,14 @@ v1 is cbvps before it had release folders: projects with `deploy/site.conf` and 
    - behind a password: `PRIVATE=yes`, so it can't be published without one
    - a static project: no `START`; a `Content-Security-Policy` of its own goes in `CSP`
    - something in the code that names `/srv/<name>/`: use a path from the working folder. Code can't write next to itself any more, only to `DATA_DIR` (`/var/lib/<name>`)
+   - a setting its unit makes with `Environment=`: the engine writes the unit now, so put it in `/etc/<name>/env`, or take it from `DATA_DIR`
+   - a hook or code that runs `git`: a release has none in it. A hook runs in the new release, so it reads the file there; code can tell its commit from the release's folder ([projects.md](projects.md) §2). An app that puts its commit in the addresses of files browsers keep must do so, or they keep the old files
    - `repo`, `releases`, `current` or `before-releases` at the top of the repo: rename it
 2. **Look at the server:** `deploy` shows every project healthy, and there is a recent backup of `/var/lib/*` and `/etc/*/env`
 3. **DNS:** a record for `admin.<domain>`, or a wildcard
 4. **Merge** the new version to `master`. Within a minute or two (v1 runs the tests first) the server installs it and moves its config to `/etc/cbvps/host.conf`
 5. `sudo cbvps-setup`, then `sudo cbvps admin-link`
-6. Each project with an `app.conf` moves to release folders by itself, at its next pass. Its port, branch and password come from what v1 had. If the new release isn't healthy, the old one goes on as it was
+6. Each project with an `app.conf` moves to release folders by itself, at its next pass after setup. Its port, branch and password come from what v1 had. If the new release isn't healthy, the old one goes on as it was
 7. `cbvps doctor`. Later, when all is well: delete `/srv/<name>/before-releases/` and each project's `deploy/site.conf` and `deploy/files/`
 
 **To go back** before step 5: v1's engine is gone from the server, so reverting the merge is not enough. First copy the engine back: `git -C /srv/cbvps show <old commit>:engine/deploy.sh | sudo tee /usr/local/lib/cbvps/deploy.sh >/dev/null`. Then revert the merge on `master`.

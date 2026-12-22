@@ -3,7 +3,7 @@
 // throwaway server (FakeServer.js). Linux only.
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { ENGINE, FakeServer, REPO } from './support/FakeServer.js';
@@ -305,14 +305,26 @@ test('a v1 server moves itself over when master becomes v2, and its projects kee
 
   const pass = installed('--auto');
   assert.equal(pass.status, 0, pass.output);
-  assert.match(server.snapshot('alpha').NEEDS, /has no deploy\/app\.conf/);
+  assert.match(server.snapshot('alpha').NEEDS, /sudo cbvps-setup/);
   assert.equal(server.snapshot('alpha').HEALTH_PATH, '/up');
   assert.equal(server.snapshot('alpha').COMMIT.length, 40);
   assert.equal(server.snapshot('cbvps').SETUP_NEEDED, '1');
   assert.equal(installed('alpha', '--restart').status, 0, 'it can still be restarted');
 
-  // Its app.conf arrives.
+  // Its app.conf arrives. Until setup has run it stays as it is, so the server can still go back to v1.
+  const folder = readdirSync(server.at('srv/alpha')).sort();
   const latest = server.commit('alpha', { 'deploy/app.conf': 'NAME=alpha\nSTART=node server.js\nPRIVATE=yes\n' });
+  const early = installed('--auto');
+  assert.equal(early.status, 0, early.output);
+  assert.match(server.snapshot('alpha').NEEDS, /sudo cbvps-setup/);
+  assert.match(installed('alpha').stderr, /sudo cbvps-setup/, 'by hand too');
+  assert.ok(server.exists('srv/alpha/.git') && server.exists('etc/systemd/system/alpha-sweep.timer'));
+  assert.equal(server.read('etc/systemd/system/alpha.service'), unit);
+
+  assert.deepEqual(readdirSync(server.at('srv/alpha')).sort(), folder, 'nothing is put in its folder');
+  assert.ok(!folder.includes('releases') && !folder.includes('repo'));
+
+  server.write('etc/cbvps/setup-version', '2\n');
   const moved = installed('--auto');
   assert.equal(server.head('alpha'), latest, moved.output);
   assert.match(server.read('etc/caddy/sites/alpha.caddy'), /import private bob \$2a\$14\$old\.hash/, 'still behind its password');
@@ -324,10 +336,13 @@ test('a v1 server moves itself over when master becomes v2, and its projects kee
 
 test('a v1 project whose first release isn\'t healthy goes on as v1', { skip }, () => {
   v1Server();
+  server.write('etc/cbvps/setup-version', '2\n');
   server.hostConf();
   installed('alpha');
   server.installEngine();
   const unit = server.read('etc/systemd/system/alpha.service');
+  server.deploy('--auto');
+  assert.match(server.snapshot('alpha').NEEDS, /has no deploy\/app\.conf/, 'setup has run, so only that is missing');
   const next = server.commit('alpha', { 'deploy/app.conf': 'NAME=alpha\nSTART=node server.js\n' });
   server.healthFailsFor(next);
   const run = server.deploy('--auto');
@@ -340,6 +355,7 @@ test('a v1 project whose first release isn\'t healthy goes on as v1', { skip }, 
 
 test('a v1 site with a password cbvps can\'t read is not moved over without one', { skip }, () => {
   v1Server({ 'deploy/files/etc/caddy/sites/alpha.caddy': 'alpha.example.org {\n\tbasic_auth {\n\t\tbob hash\n\t}\n}\n' });
+  server.write('etc/cbvps/setup-version', '2\n');
   server.hostConf();
   installed('alpha');
   server.installEngine();
