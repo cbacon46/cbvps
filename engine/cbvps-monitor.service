@@ -1,0 +1,48 @@
+# The monitor (docs/host.md H34): checks each project and the server, writes what it found to /var/lib/cbvps-monitor
+# for the admin page (docs/formats.md §4), and sends the alerts. cbvps-monitor.timer starts it every minute. It runs in
+# place from the server repo's clone as the unprivileged cbvps-monitor account, which cbvps-setup makes.
+# Output: journalctl -u cbvps-monitor
+[Unit]
+Description=Check the projects and the server, and send alerts
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=cbvps-monitor
+Group=cbvps-monitor
+ExecStart=/usr/bin/node /srv/cbvps/monitor/Monitor.js
+# A pass takes a second or two; every check in it has its own timeout.
+TimeoutStartSec=55s
+# host.conf is root's, since ALERT_URL may be a secret. systemd hands over a copy only this service can read.
+LoadCredential=host.conf:/etc/cbvps/host.conf
+# /var/lib/cbvps-monitor, the only place it can write; the admin page reads it.
+StateDirectory=cbvps-monitor
+StateDirectoryMode=0755
+UMask=0022
+# Only what matters in the journal (H6), as in cbvps-deploy.service: no "Starting" and "Finished" every minute.
+SyslogLevel=notice
+LogLevelMax=notice
+
+# No privilege. It needs only: the system D-Bus (systemctl show), HTTP and TLS to 127.0.0.1, HTTPS to ALERT_URL and
+# HEARTBEAT_URL, wherever those are (so no IPAddressDeny), apt's lists, and reading /srv/cbvps, /etc/cbvps/sites,
+# /var/lib/cbvps/status and /run/reboot-required.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RemoveIPC=yes
